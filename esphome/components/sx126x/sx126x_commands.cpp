@@ -80,6 +80,12 @@ ConfigurationResult SX126xCommands::configure(const RadioProfile &profile, std::
     this->write_opcode_(RADIO_SET_RFSWITCHMODE, buf, 1);
   }
 
+  // regulator mode (0x00 = LDO, 0x01 = DC-DC)
+  if (profile.use_dcdc) {
+    buf[0] = 0x01;
+    this->write_opcode_(RADIO_SET_REGULATORMODE, buf, 1);
+  }
+
   // check silicon version to make sure hw is ok
   this->read_register_(REG_VERSION_STRING, reinterpret_cast<uint8_t *>(version.data()), version.size());
   if (!this->spi_device_.ok()) {
@@ -175,6 +181,12 @@ ConfigurationResult SX126xCommands::configure(const RadioProfile &profile, std::
     if (profile.sync_size != 0) {
       this->write_register_(REG_GFSK_SYNCWORD, profile.sync_value.data(), profile.sync_size);
     }
+  }
+
+  // rx gain (0x96 = boosted, chip default 0x94 = power saving)
+  if (profile.rx_boost) {
+    buf[0] = 0x96;
+    this->write_register_(REG_RX_GAIN, buf, 1);
   }
 
   // switch to rx or sleep

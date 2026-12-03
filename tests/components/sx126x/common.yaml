@@ -7,13 +7,11 @@ sx126x:
   pa_power: 3
   bandwidth: 125_0kHz
   crc_enable: true
-  crc_initial: 0x1D0F
-  crc_polynomial: 0x1021
-  crc_size: 2
-  crc_inverted: true
   frequency: 433920000
   modulation: LORA
+  rx_boost: true
   rx_start: true
+  use_dcdc: true
   hw_version: sx1262
   rf_switch: true
   sync_value: [0x14, 0x24]
@@ -22,8 +20,6 @@ sx126x:
   coding_rate: CR_4_6
   tcxo_voltage: 1_8V
   tcxo_delay: 5ms
-  whitening_enable: false
-  whitening_initial: 0x1FF
   on_packet:
     then:
       - lambda: |-
