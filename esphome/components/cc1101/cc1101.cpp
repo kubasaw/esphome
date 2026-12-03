@@ -44,82 +44,36 @@ static void split_float(float value, int mbits, uint8_t &e, uint32_t &m) {
   }
 }
 
+static constexpr size_t NUM_CONFIG_REGISTERS = static_cast<size_t>(Register::TEST0) + 1;
+static constexpr uint8_t DEFAULT_REGS[NUM_CONFIG_REGISTERS] PROGMEM = {
+    0x0D, 0x2E, 0x0D, 0x07, 0xD3, 0x91, 0xFF, 0x04, 0x76, 0x00, 0x00, 0x0F, 0x00, 0x1E, 0xC4, 0xEC,
+    0x8C, 0x22, 0x02, 0x22, 0xF8, 0x47, 0x07, 0x30, 0x14, 0x36, 0x6C, 0x03, 0x40, 0x91, 0x87, 0x6B,
+    0xF8, 0x56, 0x10, 0xA9, 0x0A, 0x20, 0x0D, 0x41, 0x00, 0x59, 0x7F, 0x3F, 0x88, 0x31, 0x0B,
+};
+
 CC1101Component::CC1101Component() {
-  // Datasheet defaults
   memset(&this->state_, 0, sizeof(this->state_));
-  this->state_.GDO2_CFG = 0x0D;  // Serial Data (for RX on GDO2)
-  this->state_.GDO1_CFG = 0x2E;
-  this->state_.GDO0_CFG = 0x0D;  // Serial Data (for RX on GDO0 / TX Input)
-  this->state_.FIFO_THR = 7;
-  this->state_.SYNC1 = 0xD3;
-  this->state_.SYNC0 = 0x91;
-  this->state_.PKTLEN = 0xFF;
-  this->state_.APPEND_STATUS = 1;
-  this->state_.LENGTH_CONFIG = 1;
-  this->state_.CRC_EN = 1;
-  this->state_.WHITE_DATA = 1;
-  this->state_.FREQ_IF = 0x0F;
-  this->state_.FREQ2 = 0x1E;
-  this->state_.FREQ1 = 0xC4;
-  this->state_.FREQ0 = 0xEC;
-  this->state_.DRATE_E = 0x0C;
-  this->state_.CHANBW_E = 0x02;
-  this->state_.DRATE_M = 0x22;
-  this->state_.SYNC_MODE = 2;
-  this->state_.CHANSPC_E = 2;
-  this->state_.NUM_PREAMBLE = 2;
-  this->state_.CHANSPC_M = 0xF8;
-  this->state_.DEVIATION_M = 7;
-  this->state_.DEVIATION_E = 4;
-  this->state_.RX_TIME = 7;
-  this->state_.CCA_MODE = 3;
-  this->state_.PO_TIMEOUT = 1;
-  this->state_.FOC_LIMIT = 2;
-  this->state_.FOC_POST_K = 1;
-  this->state_.FOC_PRE_K = 2;
-  this->state_.FOC_BS_CS_GATE = 1;
-  this->state_.BS_POST_KP = 1;
-  this->state_.BS_POST_KI = 1;
-  this->state_.BS_PRE_KP = 2;
-  this->state_.BS_PRE_KI = 1;
-  this->state_.MAGN_TARGET = 3;
-  this->state_.AGC_LNA_PRIORITY = 1;
-  this->state_.FILTER_LENGTH = 1;
-  this->state_.WAIT_TIME = 1;
-  this->state_.HYST_LEVEL = 2;
-  this->state_.WOREVT1 = 0x87;
-  this->state_.WOREVT0 = 0x6B;
-  this->state_.RC_CAL = 1;
-  this->state_.EVENT1 = 7;
-  this->state_.RC_PD = 1;
-  this->state_.MIX_CURRENT = 2;
-  this->state_.LODIV_BUF_CURRENT_RX = 1;
-  this->state_.LNA2MIX_CURRENT = 1;
-  this->state_.LNA_CURRENT = 1;
-  this->state_.LODIV_BUF_CURRENT_TX = 1;
-  this->state_.FSCAL3_LO = 9;
-  this->state_.CHP_CURR_CAL_EN = 2;
-  this->state_.FSCAL3_HI = 2;
-  this->state_.FSCAL2 = 0x0A;
-  this->state_.FSCAL1 = 0x20;
-  this->state_.FSCAL0 = 0x0D;
-  this->state_.RCCTRL1 = 0x41;
-  this->state_.FSTEST = 0x59;
-  this->state_.PTEST = 0x7F;
-  this->state_.AGCTEST = 0x3F;
-  this->state_.TEST2 = 0x88;
-  this->state_.TEST1 = 0x31;
-  this->state_.TEST0_LO = 1;
-  this->state_.VCO_SEL_CAL_EN = 1;
-  this->state_.TEST0_HI = 2;
-
-  // PKTCTRL0
-  this->state_.PKT_FORMAT = 3;
-  this->state_.LENGTH_CONFIG = 2;
-  this->state_.FS_AUTOCAL = 1;
-
-  // CRITICAL: Initialize PA Table to avoid transmitting 0 power (Silence)
+  for (size_t i = 0; i < NUM_CONFIG_REGISTERS; i++) {
+    this->state_.regs()[i] = progmem_read_byte(&DEFAULT_REGS[i]);
+  }
+  // Initialize PA table to default 10 dBm (0xC0) so transmitting without set_output_power() works
   memset(this->pa_table_, 0, sizeof(this->pa_table_));
+  this->pa_table_[0] = 0xC0;
+}
+
+void CC1101Component::set_initial_config(const uint8_t *regs_progmem, uint8_t pa_byte, float requested_power,
+                                         float effective_power) {
+  for (size_t i = 0; i < NUM_CONFIG_REGISTERS; i++) {
+    this->state_.regs()[i] = progmem_read_byte(&regs_progmem[i]);
+  }
+  memset(this->pa_table_, 0, sizeof(this->pa_table_));
+  if (static_cast<Modulation>(this->state_.MOD_FORMAT) == Modulation::MODULATION_ASK_OOK) {
+    this->pa_table_[1] = pa_byte;
+  } else {
+    this->pa_table_[0] = pa_byte;
+  }
+  this->output_power_requested_ = requested_power;
+  this->output_power_effective_ = effective_power;
 }
 
 void CC1101Component::setup() {
@@ -174,7 +128,7 @@ void CC1101Component::configure() {
   this->sleeping_ = false;
 
   this->write_registers_();
-  this->set_output_power(this->output_power_requested_);
+  this->write_(Register::PATABLE, this->pa_table_, sizeof(this->pa_table_));
 
   if (!this->enter_rx_()) {
     this->mark_failed();
@@ -895,20 +849,6 @@ void CC1101Component::set_symbol_rate(float value) {
   }
 }
 
-void CC1101Component::set_sync_mode(SyncMode value) {
-  this->state_.SYNC_MODE = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::MDMCFG2);
-  }
-}
-
-void CC1101Component::set_carrier_sense_above_threshold(bool value) {
-  this->state_.CARRIER_SENSE_ABOVE_THRESHOLD = value ? 1 : 0;
-  if (this->initialized_) {
-    this->write_(Register::MDMCFG2);
-  }
-}
-
 void CC1101Component::set_modulation_type(Modulation value) {
   this->state_.MOD_FORMAT = static_cast<uint8_t>(value);
   this->state_.PA_POWER = value == Modulation::MODULATION_ASK_OOK ? 1 : 0;
@@ -921,6 +861,10 @@ void CC1101Component::set_modulation_type(Modulation value) {
     this->write_(Register::FREND0);
     if (awake)
       this->enter_rx_();
+  } else {
+    const uint8_t active = this->pa_table_[0] | this->pa_table_[1];
+    this->pa_table_[0] = value == Modulation::MODULATION_ASK_OOK ? 0 : active;
+    this->pa_table_[1] = value == Modulation::MODULATION_ASK_OOK ? active : 0;
   }
 }
 
@@ -928,167 +872,6 @@ void CC1101Component::set_manchester(bool value) {
   this->state_.MANCHESTER_EN = value ? 1 : 0;
   if (this->initialized_) {
     this->write_(Register::MDMCFG2);
-  }
-}
-
-void CC1101Component::set_num_preamble(uint8_t value) {
-  this->state_.NUM_PREAMBLE = value;
-  if (this->initialized_) {
-    this->write_(Register::MDMCFG1);
-  }
-}
-
-void CC1101Component::set_sync1(uint8_t value) {
-  this->state_.SYNC1 = value;
-  if (this->initialized_) {
-    this->write_(Register::SYNC1);
-  }
-}
-
-void CC1101Component::set_sync0(uint8_t value) {
-  this->state_.SYNC0 = value;
-  if (this->initialized_) {
-    this->write_(Register::SYNC0);
-  }
-}
-
-void CC1101Component::set_magn_target(MagnTarget value) {
-  this->state_.MAGN_TARGET = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL2);
-  }
-}
-
-void CC1101Component::set_max_lna_gain(MaxLnaGain value) {
-  this->state_.MAX_LNA_GAIN = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL2);
-  }
-}
-
-void CC1101Component::set_max_dvga_gain(MaxDvgaGain value) {
-  this->state_.MAX_DVGA_GAIN = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL2);
-  }
-}
-
-void CC1101Component::set_carrier_sense_abs_thr(int8_t value) {
-  this->state_.CARRIER_SENSE_ABS_THR = static_cast<uint8_t>(value & 0b1111);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL1);
-  }
-}
-
-void CC1101Component::set_carrier_sense_rel_thr(CarrierSenseRelThr value) {
-  this->state_.CARRIER_SENSE_REL_THR = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL1);
-  }
-}
-
-void CC1101Component::set_lna_priority(bool value) {
-  this->state_.AGC_LNA_PRIORITY = value ? 1 : 0;
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL1);
-  }
-}
-
-void CC1101Component::set_filter_length_fsk_msk(FilterLengthFskMsk value) {
-  this->state_.FILTER_LENGTH = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL0);
-  }
-}
-
-void CC1101Component::set_filter_length_ask_ook(FilterLengthAskOok value) {
-  this->state_.FILTER_LENGTH = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL0);
-  }
-}
-
-void CC1101Component::set_freeze(Freeze value) {
-  this->state_.AGC_FREEZE = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL0);
-  }
-}
-
-void CC1101Component::set_wait_time(WaitTime value) {
-  this->state_.WAIT_TIME = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL0);
-  }
-}
-
-void CC1101Component::set_hyst_level(HystLevel value) {
-  this->state_.HYST_LEVEL = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::AGCCTRL0);
-  }
-}
-
-void CC1101Component::set_foc_bs_cs_gate(bool value) {
-  this->state_.FOC_BS_CS_GATE = value ? 1 : 0;
-  if (this->initialized_) {
-    this->write_(Register::FOCCFG);
-  }
-}
-
-void CC1101Component::set_foc_limit(FocLimit value) {
-  this->state_.FOC_LIMIT = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::FOCCFG);
-  }
-}
-
-void CC1101Component::set_foc_pre_k(FocPreK value) {
-  this->state_.FOC_PRE_K = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::FOCCFG);
-  }
-}
-
-void CC1101Component::set_foc_post_k(FocPostK value) {
-  this->state_.FOC_POST_K = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::FOCCFG);
-  }
-}
-
-void CC1101Component::set_bs_limit(BsLimit value) {
-  this->state_.BS_LIMIT = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::BSCFG);
-  }
-}
-
-void CC1101Component::set_bs_pre_ki(BsPreKi value) {
-  this->state_.BS_PRE_KI = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::BSCFG);
-  }
-}
-
-void CC1101Component::set_bs_pre_kp(BsPreKp value) {
-  this->state_.BS_PRE_KP = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::BSCFG);
-  }
-}
-
-void CC1101Component::set_bs_post_ki(BsPostKi value) {
-  this->state_.BS_POST_KI = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::BSCFG);
-  }
-}
-
-void CC1101Component::set_bs_post_kp(BsPostKp value) {
-  this->state_.BS_POST_KP = static_cast<uint8_t>(value);
-  if (this->initialized_) {
-    this->write_(Register::BSCFG);
   }
 }
 
@@ -1191,20 +974,6 @@ void CC1101Component::reconfigure_packet_length_() {
   this->strobe_(Command::FRX);
   this->configure_packet_mode_();
   this->enter_rx_();
-}
-
-void CC1101Component::set_crc_enable(bool value) {
-  this->state_.CRC_EN = value ? 1 : 0;
-  if (this->initialized_) {
-    this->write_(Register::PKTCTRL0);
-  }
-}
-
-void CC1101Component::set_whitening(bool value) {
-  this->state_.WHITE_DATA = value ? 1 : 0;
-  if (this->initialized_) {
-    this->write_(Register::PKTCTRL0);
-  }
 }
 
 }  // namespace esphome::cc1101

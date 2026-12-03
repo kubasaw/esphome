@@ -24,6 +24,9 @@ from esphome.const import (
 )
 from esphome.types import ConfigType
 
+from . import registers
+from .registers import compute_registers
+
 CODEOWNERS = ["@lygris", "@gabest11"]
 DEPENDENCIES = ["spi"]
 DOMAIN = "cc1101"
@@ -75,10 +78,7 @@ CONF_PACKET_LENGTH = "packet_length"
 CONF_WHITENING = "whitening"
 CONF_GDO0_PIN = "gdo0_pin"
 
-# Enums
-SyncMode = ns.enum("SyncMode", True)
-SYNC_MODE = SyncMode.options("None", "15/16", "16/16", "30/32", prefix="SYNC_MODE_")
-
+# Enums (only those used by runtime cc1101.set_* actions need C++ enum bindings)
 Modulation = ns.enum("Modulation", True)
 MODULATION = Modulation.options(
     "2-FSK", "GFSK", "ASK/OOK", "4-FSK", "MSK", prefix="MODULATION_"
@@ -88,105 +88,6 @@ RxAttenuation = ns.enum("RxAttenuation", True)
 RX_ATTENUATION = RxAttenuation.options(
     "0dB", "6dB", "12dB", "18dB", prefix="RX_ATTENUATION_"
 )
-
-MagnTarget = ns.enum("MagnTarget", True)
-MAGN_TARGET = MagnTarget.options(
-    "24dB",
-    "27dB",
-    "30dB",
-    "33dB",
-    "36dB",
-    "38dB",
-    "40dB",
-    "42dB",
-    prefix="MAGN_TARGET_",
-)
-
-MaxLnaGain = ns.enum("MaxLnaGain", True)
-MAX_LNA_GAIN = {
-    "Default": MaxLnaGain.MAX_LNA_GAIN_DEFAULT,
-    "2.6dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_2P6DB,
-    "6.1dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_6P1DB,
-    "7.4dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_7P4DB,
-    "9.2dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_9P2DB,
-    "11.5dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_11P5DB,
-    "14.6dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_14P6DB,
-    "17.1dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_17P1DB,
-}
-
-MaxDvgaGain = ns.enum("MaxDvgaGain", True)
-MAX_DVGA_GAIN = {
-    "Default": MaxDvgaGain.MAX_DVGA_GAIN_DEFAULT,
-    "-1": MaxDvgaGain.MAX_DVGA_GAIN_MINUS_1,
-    "-2": MaxDvgaGain.MAX_DVGA_GAIN_MINUS_2,
-    "-3": MaxDvgaGain.MAX_DVGA_GAIN_MINUS_3,
-}
-
-CarrierSenseRelThr = ns.enum("CarrierSenseRelThr", True)
-CARRIER_SENSE_REL_THR = {
-    "Default": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_DEFAULT,
-    "+6dB": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_PLUS_6DB,
-    "+10dB": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_PLUS_10DB,
-    "+14dB": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_PLUS_14DB,
-}
-
-FilterLengthFskMsk = ns.enum("FilterLengthFskMsk", True)
-FILTER_LENGTH_FSK_MSK = {
-    "8": FilterLengthFskMsk.FILTER_LENGTH_8DB,
-    "16": FilterLengthFskMsk.FILTER_LENGTH_16DB,
-    "32": FilterLengthFskMsk.FILTER_LENGTH_32DB,
-    "64": FilterLengthFskMsk.FILTER_LENGTH_64DB,
-}
-
-FilterLengthAskOok = ns.enum("FilterLengthAskOok", True)
-FILTER_LENGTH_ASK_OOK = FilterLengthAskOok.options(
-    "4dB", "8dB", "12dB", "16dB", prefix="FILTER_LENGTH_"
-)
-
-Freeze = ns.enum("Freeze", True)
-FREEZE = Freeze.options(
-    "Default", "On Sync", "Analog Only", "Analog And Digital", prefix="FREEZE_"
-)
-
-WaitTime = ns.enum("WaitTime", True)
-WAIT_TIME = {
-    "8": WaitTime.WAIT_TIME_8_SAMPLES,
-    "16": WaitTime.WAIT_TIME_16_SAMPLES,
-    "24": WaitTime.WAIT_TIME_24_SAMPLES,
-    "32": WaitTime.WAIT_TIME_32_SAMPLES,
-}
-
-HystLevel = ns.enum("HystLevel", True)
-HYST_LEVEL = HystLevel.options("None", "Low", "Medium", "High", prefix="HYST_LEVEL_")
-
-FocLimit = ns.enum("FocLimit", True)
-FOC_LIMIT = FocLimit.options("Disabled", "BW/8", "BW/4", "BW/2", prefix="FOC_LIMIT_")
-
-FocPreK = ns.enum("FocPreK", True)
-FOC_PRE_K = FocPreK.options("K", "2K", "3K", "4K", prefix="FOC_PRE_K_")
-
-FocPostK = ns.enum("FocPostK", True)
-FOC_POST_K = FocPostK.options("Same", "K/2", prefix="FOC_POST_K_")
-
-BsLimit = ns.enum("BsLimit", True)
-BS_LIMIT = {
-    "Disabled": BsLimit.BS_LIMIT_DISABLED,
-    "3.125%": BsLimit.BS_LIMIT_3P125_PERCENT,
-    "6.25%": BsLimit.BS_LIMIT_6P25_PERCENT,
-    "12.5%": BsLimit.BS_LIMIT_12P5_PERCENT,
-}
-
-BsPreKi = ns.enum("BsPreKi", True)
-BS_PRE_KI = BsPreKi.options("KI", "2KI", "3KI", "4KI", prefix="BS_PRE_KI_")
-
-BsPreKp = ns.enum("BsPreKp", True)
-BS_PRE_KP = BsPreKp.options("KP", "2KP", "3KP", "4KP", prefix="BS_PRE_KP_")
-
-BsPostKi = ns.enum("BsPostKi", True)
-BS_POST_KI = BsPostKi.options("Same", "KI/2", prefix="BS_POST_KI_")
-
-BsPostKp = ns.enum("BsPostKp", True)
-BS_POST_KP = BsPostKp.options("Same", "KP", prefix="BS_POST_KP_")
 
 # Optional settings to generate setter calls for
 CONFIG_MAP = {
@@ -213,7 +114,7 @@ CONFIG_MAP = {
     ),
     cv.Optional(CONF_MSK_DEVIATION): cv.int_range(min=1, max=8),
     cv.Optional(CONF_SYMBOL_RATE, default=5000): cv.float_range(min=600, max=500000),
-    cv.Optional(CONF_SYNC_MODE, default="16/16"): cv.enum(SYNC_MODE, upper=False),
+    cv.Optional(CONF_SYNC_MODE, default="16/16"): cv.one_of(*registers.SYNC_MODE_VAL),
     cv.Optional(CONF_CARRIER_SENSE_ABOVE_THRESHOLD, default=False): cv.boolean,
     cv.Optional(CONF_MODULATION_TYPE, default="ASK/OOK"): cv.enum(
         MODULATION, upper=False
@@ -222,34 +123,32 @@ CONFIG_MAP = {
     cv.Optional(CONF_NUM_PREAMBLE, default=2): cv.int_range(min=0, max=7),
     cv.Optional(CONF_SYNC1, default=0xD3): cv.hex_uint8_t,
     cv.Optional(CONF_SYNC0, default=0x91): cv.hex_uint8_t,
-    cv.Optional(CONF_MAGN_TARGET, default="42dB"): cv.enum(MAGN_TARGET, upper=False),
-    cv.Optional(CONF_MAX_LNA_GAIN, default="Default"): cv.enum(
-        MAX_LNA_GAIN, upper=False
+    cv.Optional(CONF_MAGN_TARGET, default="42dB"): cv.one_of(
+        *registers.MAGN_TARGET_VAL
     ),
-    cv.Optional(CONF_MAX_DVGA_GAIN, default="-3"): cv.enum(MAX_DVGA_GAIN, upper=False),
+    cv.Optional(CONF_MAX_LNA_GAIN, default="Default"): cv.one_of(
+        *registers.MAX_LNA_GAIN_VAL
+    ),
+    cv.Optional(CONF_MAX_DVGA_GAIN, default="-3"): cv.one_of(
+        *registers.MAX_DVGA_GAIN_VAL
+    ),
     cv.Optional(CONF_CARRIER_SENSE_ABS_THR): cv.int_range(min=-8, max=7),
-    cv.Optional(CONF_CARRIER_SENSE_REL_THR): cv.enum(
-        CARRIER_SENSE_REL_THR, upper=False
-    ),
+    cv.Optional(CONF_CARRIER_SENSE_REL_THR): cv.one_of(*registers.CS_REL_THR_VAL),
     cv.Optional(CONF_LNA_PRIORITY, default=False): cv.boolean,
-    cv.Optional(CONF_FILTER_LENGTH_FSK_MSK): cv.enum(
-        FILTER_LENGTH_FSK_MSK, upper=False
-    ),
-    cv.Optional(CONF_FILTER_LENGTH_ASK_OOK): cv.enum(
-        FILTER_LENGTH_ASK_OOK, upper=False
-    ),
-    cv.Optional(CONF_FREEZE): cv.enum(FREEZE, upper=False),
-    cv.Optional(CONF_WAIT_TIME, default="32"): cv.enum(WAIT_TIME, upper=False),
-    cv.Optional(CONF_HYST_LEVEL): cv.enum(HYST_LEVEL, upper=False),
+    cv.Optional(CONF_FILTER_LENGTH_FSK_MSK): cv.one_of(*registers.FILTER_FSK_MSK_VAL),
+    cv.Optional(CONF_FILTER_LENGTH_ASK_OOK): cv.one_of(*registers.FILTER_ASK_OOK_VAL),
+    cv.Optional(CONF_FREEZE): cv.one_of(*registers.FREEZE_VAL),
+    cv.Optional(CONF_WAIT_TIME, default="32"): cv.one_of(*registers.WAIT_TIME_VAL),
+    cv.Optional(CONF_HYST_LEVEL): cv.one_of(*registers.HYST_LEVEL_VAL),
     cv.Optional(CONF_FOC_BS_CS_GATE): cv.boolean,
-    cv.Optional(CONF_FOC_LIMIT): cv.enum(FOC_LIMIT, upper=False),
-    cv.Optional(CONF_FOC_PRE_K): cv.enum(FOC_PRE_K, upper=False),
-    cv.Optional(CONF_FOC_POST_K): cv.enum(FOC_POST_K, upper=False),
-    cv.Optional(CONF_BS_LIMIT): cv.enum(BS_LIMIT, upper=False),
-    cv.Optional(CONF_BS_PRE_KI): cv.enum(BS_PRE_KI, upper=False),
-    cv.Optional(CONF_BS_PRE_KP): cv.enum(BS_PRE_KP, upper=False),
-    cv.Optional(CONF_BS_POST_KI): cv.enum(BS_POST_KI, upper=False),
-    cv.Optional(CONF_BS_POST_KP): cv.enum(BS_POST_KP, upper=False),
+    cv.Optional(CONF_FOC_LIMIT): cv.one_of(*registers.FOC_LIMIT_VAL),
+    cv.Optional(CONF_FOC_PRE_K): cv.one_of(*registers.FOC_PRE_K_VAL),
+    cv.Optional(CONF_FOC_POST_K): cv.one_of(*registers.FOC_POST_K_VAL),
+    cv.Optional(CONF_BS_LIMIT): cv.one_of(*registers.BS_LIMIT_VAL),
+    cv.Optional(CONF_BS_PRE_KI): cv.one_of(*registers.BS_PRE_KI_VAL),
+    cv.Optional(CONF_BS_PRE_KP): cv.one_of(*registers.BS_PRE_KP_VAL),
+    cv.Optional(CONF_BS_POST_KI): cv.one_of(*registers.BS_POST_KI_VAL),
+    cv.Optional(CONF_BS_POST_KP): cv.one_of(*registers.BS_POST_KP_VAL),
     cv.Optional(CONF_PACKET_MODE, default=False): cv.boolean,
     cv.Optional(CONF_CRC_ENABLE, default=False): cv.boolean,
     cv.Optional(CONF_WHITENING, default=False): cv.boolean,
@@ -303,9 +202,15 @@ CONFIG_SCHEMA = cv.All(
 async def to_code(config):
     var = await spi.new_spi_component(config)
 
-    for opt in CONFIG_MAP:
-        key = opt.schema
-        cg.add_optional(getattr(var, f"set_{key}"), config.get(key))
+    regs, pa_byte, effective_power = compute_registers(config)
+    reg_table = cg.shared_progmem_array("cc1101_regs", cg.uint8, regs)
+    cg.add(
+        var.set_initial_config(
+            reg_table, pa_byte, config[CONF_OUTPUT_POWER], effective_power
+        )
+    )
+    if config[CONF_PACKET_MODE]:
+        cg.add(var.set_packet_mode(True))
 
     await cg.add_pin(var.set_gdo0_pin, config.get(CONF_GDO0_PIN))
     if (packet_length := config.get(CONF_PACKET_LENGTH)) is not None:
