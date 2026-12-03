@@ -31,12 +31,12 @@ def test_packet_length_valid(config: dict[str, Any]) -> None:
     ("config", "message"),
     [
         (
-            {"packet_mode": False, "packet_length": LENGTH_LAMBDA},
-            "packet_mode is required when packet_length is a lambda",
+            {"packet_mode": False, "payload_length": LENGTH_LAMBDA},
+            "packet_mode is required when payload_length is a lambda",
         ),
         (
             {"packet_mode": True, "gdo0_pin": 2},
-            "packet_length is required when packet_mode is enabled",
+            "payload_length is required when packet_mode is enabled",
         ),
         (
             {
@@ -99,7 +99,7 @@ cc1101:
     )
     main_cpp = generate_main(config_file)
     assert "ByteView x" in main_cpp
-    assert "->set_packet_length_lambda(" in main_cpp
+    assert "->set_payload_length_lambda(" in main_cpp
     assert [d.name for d in CORE.defines].count("USE_CC1101_LONG_PACKET") == 1
     sizes = [
         str(d.value) for d in CORE.defines if d.name == "CC1101_LONG_PACKET_BUFFER_SIZE"
