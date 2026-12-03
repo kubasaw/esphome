@@ -70,6 +70,9 @@ sx126x:
 """
     )
     main_cpp = generate_main(config_file)
-    assert "->set_rx_boost(true);" in main_cpp
-    assert "->set_use_dcdc(true);" in main_cpp
-    assert "->set_spreading_factor(" not in main_cpp
+    assert "->set_profile(sx126x::RadioProfile{" in main_cpp
+    assert ".rx_boost = true," in main_cpp
+    assert ".use_dcdc = true," in main_cpp
+    assert ".sync_value = {0x54, 0x3D}," in main_cpp
+    assert ".sync_size = 2," in main_cpp
+    assert ".spreading_factor =" not in main_cpp

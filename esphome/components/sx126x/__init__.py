@@ -57,6 +57,7 @@ CONF_WHITENING_INITIAL = "whitening_initial"
 sx126x_ns = cg.esphome_ns.namespace("sx126x")
 SX126x = sx126x_ns.class_("SX126x", cg.Component)
 SX126xListener = sx126x_ns.class_("SX126xListener")
+RadioProfile = sx126x_ns.struct("RadioProfile")
 SX126xBw = sx126x_ns.enum("SX126xBw")
 SX126xPacketType = sx126x_ns.enum("SX126xPacketType")
 SX126xTcxoCtrl = sx126x_ns.enum("SX126xTcxoCtrl")
@@ -287,37 +288,52 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_dio1_pin, config.get(CONF_DIO1_PIN))
     await cg.add_pin(var.set_rst_pin, config[CONF_RST_PIN])
     await cg.add_pin(var.set_busy_pin, config[CONF_BUSY_PIN])
-    cg.add(var.set_bandwidth(config[CONF_BANDWIDTH]))
-    cg.add(var.set_frequency(config[CONF_FREQUENCY]))
-    if config[CONF_HW_VERSION] == "sx1261":
-        cg.add(var.set_sx1261(True))
-    cg.add(var.set_modulation(MOD[config[CONF_MODULATION]]))
-    cg.add(var.set_pa_ramp(config[CONF_PA_RAMP]))
-    cg.add(var.set_pa_power(config[CONF_PA_POWER]))
-    cg.add(var.set_crc_enable(config[CONF_CRC_ENABLE]))
-    cg.add(var.set_preamble_size(config[CONF_PREAMBLE_SIZE]))
-    cg.add(var.set_sync_value(config[CONF_SYNC_VALUE]))
-    cg.add(var.set_rx_boost(config[CONF_RX_BOOST]))
-    cg.add(var.set_rx_start(config[CONF_RX_START]))
-    cg.add(var.set_rf_switch(config[CONF_RF_SWITCH]))
-    cg.add(var.set_tcxo_voltage(config[CONF_TCXO_VOLTAGE]))
-    cg.add(var.set_tcxo_delay(config[CONF_TCXO_DELAY]))
-    cg.add(var.set_use_dcdc(config[CONF_USE_DCDC]))
+
+    # Fields must stay in exact RadioProfile declaration order (C++20 designated initializers)
+    _profile_keys = (
+        CONF_BITRATE,
+        CONF_DEVIATION,
+        CONF_FREQUENCY,
+        CONF_TCXO_DELAY,
+        CONF_CRC_POLYNOMIAL,
+        CONF_CRC_INITIAL,
+        CONF_WHITENING_INITIAL,
+        CONF_PREAMBLE_DETECT,
+        CONF_PREAMBLE_SIZE,
+        CONF_BANDWIDTH,
+        CONF_CRC_SIZE,
+        CONF_TCXO_VOLTAGE,
+        CONF_CODING_RATE,
+        CONF_MODULATION,
+        CONF_PA_RAMP,
+        CONF_SHAPING,
+        CONF_SPREADING_FACTOR,
+        CONF_PA_POWER,
+        "sx1261",
+        CONF_CRC_ENABLE,
+        CONF_CRC_INVERTED,
+        CONF_WHITENING_ENABLE,
+        CONF_RX_BOOST,
+        CONF_RX_START,
+        CONF_RF_SWITCH,
+        CONF_USE_DCDC,
+    )
+    fields: list[tuple[str, object]] = []
+    for key in _profile_keys:
+        if key == CONF_MODULATION:
+            fields.append((key, MOD[config[CONF_MODULATION]]))
+        elif key == "sx1261":
+            if config[CONF_HW_VERSION] == "sx1261":
+                fields.append((key, True))
+        elif key in config:
+            fields.append((key, config[key]))
+    if sync_value := config[CONF_SYNC_VALUE]:
+        fields.extend((("sync_value", sync_value), ("sync_size", len(sync_value))))
+    cg.add(var.set_profile(cg.StructInitializer(RadioProfile, *fields)))
+
     if config[CONF_MODULATION] == "LORA":
-        cg.add(var.set_coding_rate(config[CONF_CODING_RATE]))
-        cg.add(var.set_spreading_factor(config[CONF_SPREADING_FACTOR]))
         cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
     else:
-        cg.add(var.set_bitrate(config[CONF_BITRATE]))
-        cg.add(var.set_deviation(config[CONF_DEVIATION]))
-        cg.add(var.set_shaping(config[CONF_SHAPING]))
-        cg.add(var.set_preamble_detect(config[CONF_PREAMBLE_DETECT]))
-        cg.add(var.set_crc_inverted(config[CONF_CRC_INVERTED]))
-        cg.add(var.set_crc_size(config[CONF_CRC_SIZE]))
-        cg.add(var.set_crc_polynomial(config[CONF_CRC_POLYNOMIAL]))
-        cg.add(var.set_crc_initial(config[CONF_CRC_INITIAL]))
-        cg.add(var.set_whitening_enable(config[CONF_WHITENING_ENABLE]))
-        cg.add(var.set_whitening_initial(config[CONF_WHITENING_INITIAL]))
         if is_long_packet(config):
             add_long_packet_defines(
                 DOMAIN,

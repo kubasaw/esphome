@@ -53,6 +53,7 @@ CONF_PREAMBLE_POLARITY = "preamble_polarity"
 sx127x_ns = cg.esphome_ns.namespace("sx127x")
 SX127x = sx127x_ns.class_("SX127x", cg.Component, spi.SPIDevice)
 SX127xListener = sx127x_ns.class_("SX127xListener")
+RadioProfile = sx127x_ns.struct("RadioProfile")
 SX127xBw = sx127x_ns.enum("SX127xBw")
 SX127xOpMode = sx127x_ns.enum("SX127xOpMode")
 SX127xPaConfig = sx127x_ns.enum("SX127xPaConfig")
@@ -318,34 +319,45 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_dio0_pin, config.get(CONF_DIO0_PIN))
     await cg.add_pin(var.set_dio1_pin, config.get(CONF_DIO1_PIN))
     await cg.add_pin(var.set_rst_pin, config[CONF_RST_PIN])
-    cg.add(var.set_auto_cal(config[CONF_AUTO_CAL]))
-    cg.add(var.set_bandwidth(config[CONF_BANDWIDTH]))
-    cg.add(var.set_frequency(config[CONF_FREQUENCY]))
-    cg.add(var.set_lna_boost(config[CONF_LNA_BOOST]))
-    cg.add(var.set_modulation(MOD[config[CONF_MODULATION]]))
-    cg.add(var.set_pa_pin(config[CONF_PA_PIN]))
-    cg.add(var.set_pa_ramp(config[CONF_PA_RAMP]))
-    cg.add(var.set_pa_power(config[CONF_PA_POWER]))
-    cg.add(var.set_crc_enable(config[CONF_CRC_ENABLE]))
-    cg.add(var.set_preamble_size(config[CONF_PREAMBLE_SIZE]))
-    cg.add(var.set_sync_value(config[CONF_SYNC_VALUE]))
-    cg.add(var.set_rx_start(config[CONF_RX_START]))
+
+    # Fields must stay in exact RadioProfile declaration order (C++20 designated initializers)
+    _profile_keys = (
+        CONF_BITRATE,
+        CONF_DEVIATION,
+        CONF_FREQUENCY,
+        CONF_RX_FLOOR,
+        CONF_PREAMBLE_SIZE,
+        CONF_AFC_BANDWIDTH,
+        CONF_BANDWIDTH,
+        CONF_CODING_RATE,
+        CONF_MODULATION,
+        CONF_PA_PIN,
+        CONF_PA_POWER,
+        CONF_PA_RAMP,
+        CONF_PREAMBLE_DETECT,
+        CONF_PREAMBLE_ERRORS,
+        CONF_PREAMBLE_POLARITY,
+        CONF_SHAPING,
+        CONF_SPREADING_FACTOR,
+        CONF_AUTO_CAL,
+        CONF_BITSYNC,
+        CONF_CRC_ENABLE,
+        CONF_LNA_BOOST,
+        CONF_PACKET_MODE,
+        CONF_RX_START,
+    )
+    fields: list[tuple[str, object]] = [
+        (key, MOD[config[key]] if key == CONF_MODULATION else config[key])
+        for key in _profile_keys
+        if key in config
+    ]
+    if sync_value := config[CONF_SYNC_VALUE]:
+        fields.extend((("sync_value", sync_value), ("sync_size", len(sync_value))))
+    cg.add(var.set_profile(cg.StructInitializer(RadioProfile, *fields)))
+
     if config[CONF_MODULATION] == "LORA":
-        cg.add(var.set_coding_rate(config[CONF_CODING_RATE]))
-        cg.add(var.set_spreading_factor(config[CONF_SPREADING_FACTOR]))
         cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
     else:
-        cg.add(var.set_bitrate(config[CONF_BITRATE]))
-        cg.add(var.set_bitsync(config[CONF_BITSYNC]))
-        cg.add(var.set_packet_mode(config[CONF_PACKET_MODE]))
-        cg.add(var.set_shaping(config[CONF_SHAPING]))
-        cg.add(var.set_preamble_detect(config[CONF_PREAMBLE_DETECT]))
-        cg.add(var.set_preamble_polarity(config[CONF_PREAMBLE_POLARITY]))
-        cg.add(var.set_preamble_errors(config[CONF_PREAMBLE_ERRORS]))
-        cg.add(var.set_rx_floor(config[CONF_RX_FLOOR]))
-        if config[CONF_MODULATION] == "FSK":
-            cg.add_optional(var.set_afc_bandwidth, config.get(CONF_AFC_BANDWIDTH))
-            cg.add(var.set_deviation(config[CONF_DEVIATION]))
         if is_long_packet(config):
             add_long_packet_defines(
                 DOMAIN,

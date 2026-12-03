@@ -48,4 +48,4 @@ def test_hw_version_sx1261_sets_flag(
 ) -> None:
     """An sx1261 sets the flag."""
     main_cpp = generate_main(component_config_path("hw_version_sx1261.yaml"))
-    assert "set_sx1261(true);" in main_cpp
+    assert ".sx1261 = true," in main_cpp
