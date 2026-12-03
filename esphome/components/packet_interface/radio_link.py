@@ -60,6 +60,17 @@ def _lora_symbol_s(radio: ConfigType) -> float:
     return (1 << radio["spreading_factor"]) / bandwidth_hz
 
 
+_CC1101_PREAMBLE_BYTES = (2, 3, 4, 6, 8, 12, 16, 24)
+
+
+def _preamble_bytes(radio: ConfigType) -> int:
+    if "preamble_size" in radio:
+        return radio["preamble_size"]
+    if "num_preamble" in radio:
+        return _CC1101_PREAMBLE_BYTES[radio["num_preamble"]]
+    return 4
+
+
 def packet_airtime_ms(radio: ConfigType, size: int) -> float:
     """The time a radio configured as in radio takes to send a packet of size bytes.
 
@@ -83,7 +94,7 @@ def packet_airtime_ms(radio: ConfigType, size: int) -> float:
         )
         return (radio["preamble_size"] + 4.25 + payload_symbols) * symbol_s * 1000
     bytes_sent = (
-        radio["preamble_size"] + len(radio.get("sync_value", [])) + 1 + size + 2
+        _preamble_bytes(radio) + len(radio.get("sync_value", [])) + 1 + size + 2
     )
     return bytes_sent * 8 / radio["bitrate"] * 1000
 
@@ -96,7 +107,7 @@ def turnaround_ms(radio: ConfigType) -> int:
         symbols = radio["preamble_size"] + 4.25 + LORA_HEADER_SYMBOLS
         header_ms = symbols * _lora_symbol_s(radio) * 1000
     else:
-        header_bytes = radio["preamble_size"] + len(radio.get("sync_value", [])) + 1
+        header_bytes = _preamble_bytes(radio) + len(radio.get("sync_value", [])) + 1
         header_ms = header_bytes * 8 / radio["bitrate"] * 1000
     return math.ceil((header_ms + REPLY_START_MS) * MARGIN)
 
@@ -253,7 +264,7 @@ def takes_turns(config: ConfigType) -> bool:
 def radio_link_final_validate(
     radio_id_key: str,
     payload_length_key: str,
-    rx_start_key: str,
+    rx_start_key: str | None,
     check: Callable[[ConfigType, ConfigType], None] | None = None,
     receive_limit: ReceiveLimit = lambda radio: MAX_PACKET_SIZE,
 ) -> Callable[[ConfigType], ConfigType]:
@@ -263,12 +274,16 @@ def radio_link_final_validate(
 
     def validator(config: ConfigType) -> ConfigType:
         radio = fv.get_declaring_config(config[radio_id_key])
-        if radio[payload_length_key] != 0:
+        if radio.get(payload_length_key, 0) != 0:
             raise cv.Invalid(
                 f"Packets vary in length, so the radio's '{payload_length_key}' must be 0",
                 path=[radio_id_key],
             )
-        if not radio[rx_start_key] and (layer := _two_way_layer(config)) is not None:
+        if (
+            rx_start_key is not None
+            and not radio[rx_start_key]
+            and (layer := _two_way_layer(config)) is not None
+        ):
             raise cv.Invalid(
                 f"This '{layer}' needs packets from the peer, but the radio sleeps after sending unless "
                 f"'{rx_start_key}' is true",

@@ -100,6 +100,10 @@ class CC1101Component final : public Component,
 #endif
 
   // Packet mode operations
+  size_t get_max_packet_size() const;
+  bool is_receiving();
+  // The power on the channel, in dBm, while the radio listens with no packet arriving; NAN otherwise
+  float get_rssi_instant();
   CC1101Error transmit_packet(const std::vector<uint8_t> &packet) {
     return this->transmit_packet(packet.data(), packet.size());
   }
