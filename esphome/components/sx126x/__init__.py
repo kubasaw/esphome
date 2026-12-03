@@ -1,26 +1,28 @@
-from typing import Any
-
 from esphome import automation, pins
 import esphome.codegen as cg
-from esphome.components import spi
+from esphome.components import radio_common, spi
 from esphome.components.const import (
     CONF_BANDWIDTH,
     CONF_BITRATE,
+    CONF_CODING_RATE,
     CONF_CRC_ENABLE,
     CONF_DEVIATION,
+    CONF_DIO1_PIN,
     CONF_MODULATION,
     CONF_ON_PACKET,
     CONF_PA_POWER,
     CONF_PA_RAMP,
     CONF_PAYLOAD_LENGTH,
+    CONF_PREAMBLE_DETECT,
     CONF_PREAMBLE_SIZE,
     CONF_RST_PIN,
     CONF_RX_START,
     CONF_SHAPING,
+    CONF_SPREADING_FACTOR,
     CONF_SYNC_VALUE,
 )
 import esphome.config_validation as cv
-from esphome.const import CONF_BUSY_PIN, CONF_DATA, CONF_FREQUENCY
+from esphome.const import CONF_BUSY_PIN, CONF_FREQUENCY
 from esphome.core import TimePeriod
 from esphome.types import ConfigType
 
@@ -31,17 +33,13 @@ DEPENDENCIES = ["spi"]
 
 CONF_SX126X_ID = "sx126x_id"
 
-CONF_CODING_RATE = "coding_rate"
 CONF_COLD = "cold"
 CONF_CRC_INVERTED = "crc_inverted"
 CONF_CRC_SIZE = "crc_size"
 CONF_CRC_POLYNOMIAL = "crc_polynomial"
 CONF_CRC_INITIAL = "crc_initial"
-CONF_DIO1_PIN = "dio1_pin"
 CONF_HW_VERSION = "hw_version"
-CONF_PREAMBLE_DETECT = "preamble_detect"
 CONF_RF_SWITCH = "rf_switch"
-CONF_SPREADING_FACTOR = "spreading_factor"
 CONF_TCXO_VOLTAGE = "tcxo_voltage"
 CONF_TCXO_DELAY = "tcxo_delay"
 CONF_WHITENING_ENABLE = "whitening_enable"
@@ -133,19 +131,9 @@ SHAPING = {
 }
 
 
-def validate_raw_data(value: Any) -> bytes | list[int]:
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    if isinstance(value, list):
-        return cv.Schema([cv.hex_uint8_t])(value)
-    raise cv.Invalid(
-        "data must either be a string wrapped in quotes or a list of bytes"
-    )
-
-
 MAX_PACKET_SIZE = 255
 # The radio sends packets of 1 to MAX_PACKET_SIZE bytes.
-validate_packet_data = cv.All(validate_raw_data, cv.Length(min=1, max=MAX_PACKET_SIZE))
+validate_packet_data = radio_common.validate_packet_data(MAX_PACKET_SIZE)
 
 
 def validate_config(config: ConfigType) -> ConfigType:
@@ -282,22 +270,19 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_whitening_initial(config[CONF_WHITENING_INITIAL]))
 
 
-NO_ARGS_ACTION_SCHEMA = automation.maybe_simple_id(
-    {
-        cv.GenerateID(): cv.use_id(SX126x),
-    }
+SEND_PACKET_ACTION_SCHEMA = radio_common.register_radio_actions(
+    DOMAIN,
+    SX126x,
+    no_args_calls=(
+        ("run_image_cal", "run_image_cal()"),
+        ("set_mode_tx", "set_mode_tx()"),
+        ("set_mode_rx", "set_mode_rx()"),
+        ("set_mode_standby", "set_mode_standby(sx126x::STDBY_XOSC)"),
+    ),
+    send_packet_validator=validate_packet_data,
+    send_packet_stack=MAX_PACKET_SIZE,
+    frequency_validator=validate_frequency,
 )
-
-
-for _name, _call in (
-    ("sx126x.run_image_cal", "run_image_cal()"),
-    ("sx126x.set_mode_tx", "set_mode_tx()"),
-    ("sx126x.set_mode_rx", "set_mode_rx()"),
-    ("sx126x.set_mode_standby", "set_mode_standby(sx126x::STDBY_XOSC)"),
-):
-    automation.register_apply_action(
-        _name, NO_ARGS_ACTION_SCHEMA, automation.ApplyCall(_call)
-    )
 
 SET_MODE_SLEEP_ACTION_SCHEMA = automation.maybe_simple_id(
     {
@@ -310,36 +295,4 @@ automation.register_apply_action(
     "sx126x.set_mode_sleep",
     SET_MODE_SLEEP_ACTION_SCHEMA,
     automation.ApplyField(CONF_COLD, "set_mode_sleep", cg.bool_),
-)
-
-
-SEND_PACKET_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(SX126x),
-        cv.Required(CONF_DATA): cv.templatable(validate_packet_data),
-    },
-    key=CONF_DATA,
-)
-
-
-automation.register_apply_action(
-    "sx126x.send_packet",
-    SEND_PACKET_ACTION_SCHEMA,
-    automation.ApplyBytes(CONF_DATA, "transmit_packet({})", stack=MAX_PACKET_SIZE),
-)
-
-
-SET_FREQUENCY_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(SX126x),
-        cv.Required(CONF_FREQUENCY): cv.templatable(validate_frequency),
-    },
-    key=CONF_FREQUENCY,
-)
-
-
-automation.register_apply_action(
-    "sx126x.set_frequency",
-    SET_FREQUENCY_ACTION_SCHEMA,
-    automation.ApplyField(CONF_FREQUENCY, "retune", cg.uint32),
 )

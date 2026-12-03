@@ -23,6 +23,8 @@ from .. import (
     sx1231_ns,
 )
 
+AUTO_LOAD = ["radio_common"]
+
 SX1231Transport = sx1231_ns.class_(
     "SX1231Transport", PacketTransport, PollingComponent, SX1231Listener
 )

@@ -1,21 +1,23 @@
-from typing import Any
-
 from esphome import automation, pins
 import esphome.codegen as cg
-from esphome.components import spi
+from esphome.components import radio_common, spi
 from esphome.components.const import (
     CONF_BANDWIDTH,
     CONF_BITRATE,
+    CONF_BITSYNC,
     CONF_CRC_ENABLE,
     CONF_DEVIATION,
+    CONF_DIO0_PIN,
     CONF_MODULATION,
     CONF_ON_PACKET,
+    CONF_PA_PIN,
     CONF_PA_POWER,
     CONF_PA_RAMP,
     CONF_PACKET_MODE,
     CONF_PAYLOAD_LENGTH,
     CONF_PREAMBLE_SIZE,
     CONF_RST_PIN,
+    CONF_RX_FLOOR,
     CONF_RX_START,
     CONF_SHAPING,
     CONF_SYNC_VALUE,
@@ -25,10 +27,10 @@ from esphome.components.packet_interface.radio_link import (
     TRANSMIT_TIMEOUT_MS,
     packet_airtime_ms,
 )
+from esphome.components.radio_common import validate_raw_data  # noqa: F401  # pylint: disable=unused-import
 import esphome.config_validation as cv
-from esphome.const import CONF_DATA, CONF_FREQUENCY, CONF_NUMBER
+from esphome.const import CONF_FREQUENCY, CONF_NUMBER
 from esphome.core import CORE
-from esphome.schema_extractors import SCHEMA_EXTRACT, schema_extractor
 from esphome.types import ConfigType
 
 DOMAIN = "sx1231"
@@ -37,11 +39,6 @@ CODEOWNERS = ["@kbx81"]
 DEPENDENCIES = ["spi"]
 
 CONF_SX1231_ID = "sx1231_id"
-
-CONF_BITSYNC = "bitsync"
-CONF_DIO0_PIN = "dio0_pin"
-CONF_PA_PIN = "pa_pin"
-CONF_RX_FLOOR = "rx_floor"
 
 sx1231_ns = cg.esphome_ns.namespace("sx1231")
 SX1231 = sx1231_ns.class_("SX1231", cg.Component, spi.SPIDevice)
@@ -118,19 +115,6 @@ SHAPING = {
 }
 
 
-@schema_extractor("schema")
-def validate_raw_data(value: Any) -> bytes | list[int]:
-    if value is SCHEMA_EXTRACT:
-        return cv.ensure_list(cv.hex_uint8_t)
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    if isinstance(value, list):
-        return cv.Schema([cv.hex_uint8_t])(value)
-    raise cv.Invalid(
-        "data must either be a string wrapped in quotes or a list of bytes"
-    )
-
-
 # The radio's 66 byte FIFO also holds the length byte, and empty packets are rejected.
 MAX_PACKET_SIZE = 64
 
@@ -138,7 +122,7 @@ MAX_PACKET_SIZE = 64
 # register_listener() must call request_listener_slot(radio_id) from their to_code too
 request_listener_slot = cg.slot_counter("SX1231_LISTENER_COUNT")
 
-validate_packet_data = cv.All(validate_raw_data, cv.Length(min=1, max=MAX_PACKET_SIZE))
+validate_packet_data = radio_common.validate_packet_data(MAX_PACKET_SIZE)
 
 
 def _bandwidth_hz(name: str) -> float:
@@ -317,35 +301,15 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_rx_start(config[CONF_RX_START]))
 
 
-NO_ARGS_ACTION_SCHEMA = automation.maybe_simple_id(
-    {
-        cv.GenerateID(): cv.use_id(SX1231),
-    }
-)
-
-
-for _name, _call in (
-    ("sx1231.set_mode_tx", "set_mode_tx()"),
-    ("sx1231.set_mode_rx", "set_mode_rx()"),
-    ("sx1231.set_mode_sleep", "set_mode_sleep()"),
-    ("sx1231.set_mode_standby", "set_mode_standby()"),
-):
-    automation.register_apply_action(
-        _name, NO_ARGS_ACTION_SCHEMA, automation.ApplyCall(_call)
-    )
-
-
-SEND_PACKET_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(SX1231),
-        cv.Required(CONF_DATA): cv.templatable(validate_packet_data),
-    },
-    key=CONF_DATA,
-)
-
-
-automation.register_apply_action(
-    "sx1231.send_packet",
-    SEND_PACKET_ACTION_SCHEMA,
-    automation.ApplyBytes(CONF_DATA, "transmit_packet({})", stack=MAX_PACKET_SIZE),
+SEND_PACKET_ACTION_SCHEMA = radio_common.register_radio_actions(
+    DOMAIN,
+    SX1231,
+    no_args_calls=(
+        ("set_mode_tx", "set_mode_tx()"),
+        ("set_mode_rx", "set_mode_rx()"),
+        ("set_mode_sleep", "set_mode_sleep()"),
+        ("set_mode_standby", "set_mode_standby()"),
+    ),
+    send_packet_validator=validate_packet_data,
+    send_packet_stack=MAX_PACKET_SIZE,
 )

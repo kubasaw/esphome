@@ -1,31 +1,54 @@
+import logging
 from typing import Any
 
 from esphome import automation, pins
-from esphome.automation import maybe_simple_id
 import esphome.codegen as cg
 from esphome.components import spi
-from esphome.components.const import CONF_CRC_ENABLE, CONF_ON_PACKET, CONF_PACKET_MODE
+from esphome.components.const import (
+    CONF_BANDWIDTH,
+    CONF_BITRATE,
+    CONF_CRC_ENABLE,
+    CONF_DEVIATION,
+    CONF_MODULATION,
+    CONF_ON_PACKET,
+    CONF_PA_POWER,
+    CONF_PACKET_MODE,
+    CONF_PAYLOAD_LENGTH,
+    CONF_SYNC_VALUE,
+)
+from esphome.components.radio_common import (
+    MAX_LONG_PACKET_LENGTH,
+    add_long_packet_defines,
+    is_long_packet_length,
+    register_radio_actions,
+    setup_payload_length,
+    validate_raw_data,
+)
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_CHANNEL,
-    CONF_DATA,
     CONF_FREQUENCY,
-    CONF_ID,
     CONF_OUTPUT_POWER,
     CONF_VALUE,
     CONF_WAIT_TIME,
 )
 from esphome.types import ConfigType
 
+from . import registers
+from .registers import compute_registers
+
+_LOGGER = logging.getLogger(__name__)
+
 CODEOWNERS = ["@lygris", "@gabest11"]
 DEPENDENCIES = ["spi"]
 DOMAIN = "cc1101"
 MULTI_CONF = True
 
+CONF_CC1101_ID = "cc1101_id"
+
 ns = cg.esphome_ns.namespace("cc1101")
 CC1101Component = ns.class_("CC1101Component", cg.Component, spi.SPIDevice)
 CC1101Listener = ns.class_("CC1101Listener")
-PACKET_TYPE = cg.std_vector.template(cg.uint8)
 RX_FIFO_SIZE = 64
 
 # Config keys
@@ -67,12 +90,10 @@ CONF_BS_POST_KP = "bs_post_kp"
 # Packet mode config keys
 CONF_PACKET_LENGTH = "packet_length"
 CONF_WHITENING = "whitening"
+CONF_WHITENING_ENABLE = "whitening_enable"
 CONF_GDO0_PIN = "gdo0_pin"
 
-# Enums
-SyncMode = ns.enum("SyncMode", True)
-SYNC_MODE = SyncMode.options("None", "15/16", "16/16", "30/32", prefix="SYNC_MODE_")
-
+# Enums (only those used by runtime cc1101.set_* actions need C++ enum bindings)
 Modulation = ns.enum("Modulation", True)
 MODULATION = Modulation.options(
     "2-FSK", "GFSK", "ASK/OOK", "4-FSK", "MSK", prefix="MODULATION_"
@@ -83,243 +104,239 @@ RX_ATTENUATION = RxAttenuation.options(
     "0dB", "6dB", "12dB", "18dB", prefix="RX_ATTENUATION_"
 )
 
-MagnTarget = ns.enum("MagnTarget", True)
-MAGN_TARGET = MagnTarget.options(
-    "24dB",
-    "27dB",
-    "30dB",
-    "33dB",
-    "36dB",
-    "38dB",
-    "40dB",
-    "42dB",
-    prefix="MAGN_TARGET_",
-)
-
-MaxLnaGain = ns.enum("MaxLnaGain", True)
-MAX_LNA_GAIN = {
-    "Default": MaxLnaGain.MAX_LNA_GAIN_DEFAULT,
-    "2.6dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_2P6DB,
-    "6.1dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_6P1DB,
-    "7.4dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_7P4DB,
-    "9.2dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_9P2DB,
-    "11.5dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_11P5DB,
-    "14.6dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_14P6DB,
-    "17.1dB": MaxLnaGain.MAX_LNA_GAIN_MINUS_17P1DB,
-}
-
-MaxDvgaGain = ns.enum("MaxDvgaGain", True)
-MAX_DVGA_GAIN = {
-    "Default": MaxDvgaGain.MAX_DVGA_GAIN_DEFAULT,
-    "-1": MaxDvgaGain.MAX_DVGA_GAIN_MINUS_1,
-    "-2": MaxDvgaGain.MAX_DVGA_GAIN_MINUS_2,
-    "-3": MaxDvgaGain.MAX_DVGA_GAIN_MINUS_3,
-}
-
-CarrierSenseRelThr = ns.enum("CarrierSenseRelThr", True)
-CARRIER_SENSE_REL_THR = {
-    "Default": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_DEFAULT,
-    "+6dB": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_PLUS_6DB,
-    "+10dB": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_PLUS_10DB,
-    "+14dB": CarrierSenseRelThr.CARRIER_SENSE_REL_THR_PLUS_14DB,
-}
-
-FilterLengthFskMsk = ns.enum("FilterLengthFskMsk", True)
-FILTER_LENGTH_FSK_MSK = {
-    "8": FilterLengthFskMsk.FILTER_LENGTH_8DB,
-    "16": FilterLengthFskMsk.FILTER_LENGTH_16DB,
-    "32": FilterLengthFskMsk.FILTER_LENGTH_32DB,
-    "64": FilterLengthFskMsk.FILTER_LENGTH_64DB,
-}
-
-FilterLengthAskOok = ns.enum("FilterLengthAskOok", True)
-FILTER_LENGTH_ASK_OOK = FilterLengthAskOok.options(
-    "4dB", "8dB", "12dB", "16dB", prefix="FILTER_LENGTH_"
-)
-
-Freeze = ns.enum("Freeze", True)
-FREEZE = Freeze.options(
-    "Default", "On Sync", "Analog Only", "Analog And Digital", prefix="FREEZE_"
-)
-
-WaitTime = ns.enum("WaitTime", True)
-WAIT_TIME = {
-    "8": WaitTime.WAIT_TIME_8_SAMPLES,
-    "16": WaitTime.WAIT_TIME_16_SAMPLES,
-    "24": WaitTime.WAIT_TIME_24_SAMPLES,
-    "32": WaitTime.WAIT_TIME_32_SAMPLES,
-}
-
-HystLevel = ns.enum("HystLevel", True)
-HYST_LEVEL = HystLevel.options("None", "Low", "Medium", "High", prefix="HYST_LEVEL_")
-
-FocLimit = ns.enum("FocLimit", True)
-FOC_LIMIT = FocLimit.options("Disabled", "BW/8", "BW/4", "BW/2", prefix="FOC_LIMIT_")
-
-FocPreK = ns.enum("FocPreK", True)
-FOC_PRE_K = FocPreK.options("K", "2K", "3K", "4K", prefix="FOC_PRE_K_")
-
-FocPostK = ns.enum("FocPostK", True)
-FOC_POST_K = FocPostK.options("Same", "K/2", prefix="FOC_POST_K_")
-
-BsLimit = ns.enum("BsLimit", True)
-BS_LIMIT = {
-    "Disabled": BsLimit.BS_LIMIT_DISABLED,
-    "3.125%": BsLimit.BS_LIMIT_3P125_PERCENT,
-    "6.25%": BsLimit.BS_LIMIT_6P25_PERCENT,
-    "12.5%": BsLimit.BS_LIMIT_12P5_PERCENT,
-}
-
-BsPreKi = ns.enum("BsPreKi", True)
-BS_PRE_KI = BsPreKi.options("KI", "2KI", "3KI", "4KI", prefix="BS_PRE_KI_")
-
-BsPreKp = ns.enum("BsPreKp", True)
-BS_PRE_KP = BsPreKp.options("KP", "2KP", "3KP", "4KP", prefix="BS_PRE_KP_")
-
-BsPostKi = ns.enum("BsPostKi", True)
-BS_POST_KI = BsPostKi.options("Same", "KI/2", prefix="BS_POST_KI_")
-
-BsPostKp = ns.enum("BsPostKp", True)
-BS_POST_KP = BsPostKp.options("Same", "KP", prefix="BS_POST_KP_")
-
-# Optional settings to generate setter calls for
-CONFIG_MAP = {
-    cv.Optional(CONF_OUTPUT_POWER, default=10): cv.float_range(min=-30.0, max=11.0),
-    cv.Optional(CONF_RX_ATTENUATION, default="0dB"): cv.enum(
-        RX_ATTENUATION, upper=False
-    ),
-    cv.Optional(CONF_DC_BLOCKING_FILTER, default=True): cv.boolean,
-    cv.Optional(CONF_FREQUENCY, default="433.92MHz"): cv.All(
-        cv.frequency, cv.float_range(min=300.0e6, max=928.0e6)
-    ),
-    cv.Optional(CONF_IF_FREQUENCY, default="153kHz"): cv.All(
-        cv.frequency, cv.float_range(min=25000, max=788000)
-    ),
-    cv.Optional(CONF_FILTER_BANDWIDTH, default="203kHz"): cv.All(
-        cv.frequency, cv.float_range(min=58000, max=812000)
-    ),
-    cv.Optional(CONF_CHANNEL, default=0): cv.uint8_t,
-    cv.Optional(CONF_CHANNEL_SPACING, default="200kHz"): cv.All(
-        cv.frequency, cv.float_range(min=25000, max=405000)
-    ),
-    cv.Optional(CONF_FSK_DEVIATION): cv.All(
-        cv.frequency, cv.float_range(min=1500, max=381000)
-    ),
-    cv.Optional(CONF_MSK_DEVIATION): cv.int_range(min=1, max=8),
-    cv.Optional(CONF_SYMBOL_RATE, default=5000): cv.float_range(min=600, max=500000),
-    cv.Optional(CONF_SYNC_MODE, default="16/16"): cv.enum(SYNC_MODE, upper=False),
-    cv.Optional(CONF_CARRIER_SENSE_ABOVE_THRESHOLD, default=False): cv.boolean,
-    cv.Optional(CONF_MODULATION_TYPE, default="ASK/OOK"): cv.enum(
-        MODULATION, upper=False
-    ),
-    cv.Optional(CONF_MANCHESTER, default=False): cv.boolean,
-    cv.Optional(CONF_NUM_PREAMBLE, default=2): cv.int_range(min=0, max=7),
-    cv.Optional(CONF_SYNC1, default=0xD3): cv.hex_uint8_t,
-    cv.Optional(CONF_SYNC0, default=0x91): cv.hex_uint8_t,
-    cv.Optional(CONF_MAGN_TARGET, default="42dB"): cv.enum(MAGN_TARGET, upper=False),
-    cv.Optional(CONF_MAX_LNA_GAIN, default="Default"): cv.enum(
-        MAX_LNA_GAIN, upper=False
-    ),
-    cv.Optional(CONF_MAX_DVGA_GAIN, default="-3"): cv.enum(MAX_DVGA_GAIN, upper=False),
-    cv.Optional(CONF_CARRIER_SENSE_ABS_THR): cv.int_range(min=-8, max=7),
-    cv.Optional(CONF_CARRIER_SENSE_REL_THR): cv.enum(
-        CARRIER_SENSE_REL_THR, upper=False
-    ),
-    cv.Optional(CONF_LNA_PRIORITY, default=False): cv.boolean,
-    cv.Optional(CONF_FILTER_LENGTH_FSK_MSK): cv.enum(
-        FILTER_LENGTH_FSK_MSK, upper=False
-    ),
-    cv.Optional(CONF_FILTER_LENGTH_ASK_OOK): cv.enum(
-        FILTER_LENGTH_ASK_OOK, upper=False
-    ),
-    cv.Optional(CONF_FREEZE): cv.enum(FREEZE, upper=False),
-    cv.Optional(CONF_WAIT_TIME, default="32"): cv.enum(WAIT_TIME, upper=False),
-    cv.Optional(CONF_HYST_LEVEL): cv.enum(HYST_LEVEL, upper=False),
-    cv.Optional(CONF_FOC_BS_CS_GATE): cv.boolean,
-    cv.Optional(CONF_FOC_LIMIT): cv.enum(FOC_LIMIT, upper=False),
-    cv.Optional(CONF_FOC_PRE_K): cv.enum(FOC_PRE_K, upper=False),
-    cv.Optional(CONF_FOC_POST_K): cv.enum(FOC_POST_K, upper=False),
-    cv.Optional(CONF_BS_LIMIT): cv.enum(BS_LIMIT, upper=False),
-    cv.Optional(CONF_BS_PRE_KI): cv.enum(BS_PRE_KI, upper=False),
-    cv.Optional(CONF_BS_PRE_KP): cv.enum(BS_PRE_KP, upper=False),
-    cv.Optional(CONF_BS_POST_KI): cv.enum(BS_POST_KI, upper=False),
-    cv.Optional(CONF_BS_POST_KP): cv.enum(BS_POST_KP, upper=False),
-    cv.Optional(CONF_PACKET_MODE, default=False): cv.boolean,
-    cv.Optional(CONF_CRC_ENABLE, default=False): cv.boolean,
-    cv.Optional(CONF_WHITENING, default=False): cv.boolean,
-}
+_VALIDATE_FREQUENCY = cv.All(cv.frequency, cv.float_range(min=300.0e6, max=928.0e6))
+_VALIDATE_PA_POWER = cv.float_range(min=-30.0, max=11.0)
+_VALIDATE_BANDWIDTH = cv.All(cv.frequency, cv.float_range(min=58000, max=812000))
+_VALIDATE_BITRATE = cv.float_range(min=600, max=500000)
+_VALIDATE_DEVIATION = cv.All(cv.frequency, cv.float_range(min=1500, max=381000))
+_VALIDATE_MSK_DEVIATION = cv.int_range(min=1, max=8)
+_VALIDATE_IF_FREQUENCY = cv.All(cv.frequency, cv.float_range(min=25000, max=788000))
+_VALIDATE_CHANNEL_SPACING = cv.All(cv.frequency, cv.float_range(min=25000, max=405000))
 
 
-def _is_long_packet(packet_length: Any) -> bool:
-    """A packet_length that does not fit the RX FIFO, or is a lambda."""
-    return cg.is_template(packet_length) or (packet_length or 0) > RX_FIFO_SIZE
+def _is_long_packet(payload_length: Any) -> bool:
+    """A payload_length that does not fit the RX FIFO, or is a lambda."""
+    return is_long_packet_length(payload_length, RX_FIFO_SIZE)
+
+
+def _migrate_sync_bytes(config: ConfigType) -> ConfigType:
+    if not isinstance(config, dict):
+        return config
+    has_sync1 = CONF_SYNC1 in config
+    has_sync0 = CONF_SYNC0 in config
+    if not (has_sync1 or has_sync0):
+        return config
+    if CONF_SYNC_VALUE in config:
+        raise cv.Invalid(
+            "Cannot specify 'sync_value' together with deprecated 'sync1'/'sync0'",
+            path=[CONF_SYNC_VALUE],
+        )
+    _LOGGER.warning(
+        "'sync1'/'sync0' in cc1101 are deprecated and will be removed in 2027.7.0; "
+        "use 'sync_value: [sync1, sync0]' instead"
+    )
+    config = config.copy()
+    sync1 = config.pop(CONF_SYNC1, 0xD3)
+    sync0 = config.pop(CONF_SYNC0, 0x91)
+    config[CONF_SYNC_VALUE] = [sync1, sync0]
+    return config
 
 
 def _validate_packet_mode(config: ConfigType) -> ConfigType:
     packet_mode = config.get(CONF_PACKET_MODE, False)
-    packet_length = config.get(CONF_PACKET_LENGTH)
+    payload_length = config.get(CONF_PAYLOAD_LENGTH, config.get(CONF_PACKET_LENGTH))
     if packet_mode:
         if CONF_GDO0_PIN not in config:
-            raise cv.Invalid("gdo0_pin is required when packet_mode is enabled")
-        if packet_length is None:
-            raise cv.Invalid("packet_length is required when packet_mode is enabled")
-    elif cg.is_template(packet_length):
-        raise cv.Invalid("packet_mode is required when packet_length is a lambda")
+            raise cv.Invalid(
+                "gdo0_pin is required when packet_mode is enabled",
+                path=[CONF_GDO0_PIN],
+            )
+        if payload_length is None:
+            raise cv.Invalid(
+                "payload_length is required when packet_mode is enabled",
+                path=[CONF_PAYLOAD_LENGTH],
+            )
+    elif cg.is_template(payload_length):
+        raise cv.Invalid(
+            "packet_mode is required when payload_length is a lambda",
+            path=[CONF_PACKET_MODE],
+        )
     if (
         packet_mode
-        and _is_long_packet(packet_length)
+        and _is_long_packet(payload_length)
         and config.get(CONF_CRC_ENABLE, False)
     ):
         raise cv.Invalid(
-            "crc_enable is not supported with packet_length > 64 or a lambda"
+            "crc_enable is not supported with payload_length > 64 or a lambda",
+            path=[CONF_CRC_ENABLE],
         )
     return config
 
 
-CONFIG_SCHEMA = cv.All(
+BASE_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(CC1101Component),
             cv.Optional(CONF_GDO0_PIN): pins.internal_gpio_input_pin_schema,
-            cv.Optional(CONF_PACKET_LENGTH): cv.templatable(
-                cv.int_range(min=0, max=1024)
+            cv.Optional(CONF_PAYLOAD_LENGTH): cv.templatable(
+                cv.int_range(min=0, max=MAX_LONG_PACKET_LENGTH)
             ),
             cv.Optional(CONF_ON_PACKET): automation.validate_automation(single=True),
+            cv.Optional(CONF_PA_POWER, default=10): _VALIDATE_PA_POWER,
+            cv.Optional(CONF_RX_ATTENUATION, default="0dB"): cv.enum(
+                RX_ATTENUATION, upper=False
+            ),
+            cv.Optional(CONF_DC_BLOCKING_FILTER, default=True): cv.boolean,
+            cv.Optional(CONF_FREQUENCY, default="433.92MHz"): _VALIDATE_FREQUENCY,
+            cv.Optional(CONF_IF_FREQUENCY, default="153kHz"): _VALIDATE_IF_FREQUENCY,
+            cv.Optional(CONF_BANDWIDTH, default="203kHz"): _VALIDATE_BANDWIDTH,
+            cv.Optional(CONF_CHANNEL, default=0): cv.uint8_t,
+            cv.Optional(
+                CONF_CHANNEL_SPACING, default="200kHz"
+            ): _VALIDATE_CHANNEL_SPACING,
+            cv.Optional(CONF_BITRATE, default=5000): _VALIDATE_BITRATE,
+            cv.Optional(CONF_SYNC_MODE, default="16/16"): cv.one_of(
+                *registers.SYNC_MODE_VAL
+            ),
+            cv.Optional(CONF_CARRIER_SENSE_ABOVE_THRESHOLD, default=False): cv.boolean,
+            cv.Optional(CONF_MANCHESTER, default=False): cv.boolean,
+            cv.Optional(CONF_NUM_PREAMBLE, default=2): cv.int_range(min=0, max=7),
+            cv.Optional(CONF_SYNC_VALUE, default=[0xD3, 0x91]): cv.All(
+                cv.ensure_list(cv.hex_uint8_t), cv.Length(min=2, max=2)
+            ),
+            cv.Optional(CONF_MAGN_TARGET, default="42dB"): cv.one_of(
+                *registers.MAGN_TARGET_VAL
+            ),
+            cv.Optional(CONF_MAX_LNA_GAIN, default="Default"): cv.one_of(
+                *registers.MAX_LNA_GAIN_VAL
+            ),
+            cv.Optional(CONF_MAX_DVGA_GAIN, default="-3"): cv.one_of(
+                *registers.MAX_DVGA_GAIN_VAL
+            ),
+            cv.Optional(CONF_CARRIER_SENSE_ABS_THR): cv.int_range(min=-8, max=7),
+            cv.Optional(CONF_CARRIER_SENSE_REL_THR): cv.one_of(
+                *registers.CS_REL_THR_VAL
+            ),
+            cv.Optional(CONF_LNA_PRIORITY, default=False): cv.boolean,
+            cv.Optional(CONF_FREEZE): cv.one_of(*registers.FREEZE_VAL),
+            cv.Optional(CONF_WAIT_TIME, default="32"): cv.one_of(
+                *registers.WAIT_TIME_VAL
+            ),
+            cv.Optional(CONF_HYST_LEVEL): cv.one_of(*registers.HYST_LEVEL_VAL),
+            cv.Optional(CONF_FOC_BS_CS_GATE): cv.boolean,
+            cv.Optional(CONF_FOC_LIMIT): cv.one_of(*registers.FOC_LIMIT_VAL),
+            cv.Optional(CONF_FOC_PRE_K): cv.one_of(*registers.FOC_PRE_K_VAL),
+            cv.Optional(CONF_FOC_POST_K): cv.one_of(*registers.FOC_POST_K_VAL),
+            cv.Optional(CONF_BS_LIMIT): cv.one_of(*registers.BS_LIMIT_VAL),
+            cv.Optional(CONF_BS_PRE_KI): cv.one_of(*registers.BS_PRE_KI_VAL),
+            cv.Optional(CONF_BS_PRE_KP): cv.one_of(*registers.BS_PRE_KP_VAL),
+            cv.Optional(CONF_BS_POST_KI): cv.one_of(*registers.BS_POST_KI_VAL),
+            cv.Optional(CONF_BS_POST_KP): cv.one_of(*registers.BS_POST_KP_VAL),
+            cv.Optional(CONF_PACKET_MODE, default=False): cv.boolean,
+            cv.Optional(CONF_CRC_ENABLE, default=False): cv.boolean,
+            cv.Optional(CONF_WHITENING_ENABLE, default=False): cv.boolean,
         }
     )
-    .extend(CONFIG_MAP)
     .extend(cv.COMPONENT_SCHEMA)
-    .extend(spi.spi_device_schema(cs_pin_required=True)),
-    _validate_packet_mode,
+    .extend(spi.spi_device_schema(cs_pin_required=True))
+    .add_extra(_validate_packet_mode)
+)
+
+FSK_SCHEMA = BASE_SCHEMA.extend(
+    {
+        cv.Optional(CONF_DEVIATION): _VALIDATE_DEVIATION,
+        cv.Optional(CONF_FILTER_LENGTH_FSK_MSK): cv.one_of(
+            *registers.FILTER_FSK_MSK_VAL
+        ),
+    }
+)
+
+MSK_SCHEMA = BASE_SCHEMA.extend(
+    {
+        cv.Optional(CONF_MSK_DEVIATION): _VALIDATE_MSK_DEVIATION,
+        cv.Optional(CONF_FILTER_LENGTH_FSK_MSK): cv.one_of(
+            *registers.FILTER_FSK_MSK_VAL
+        ),
+    }
+)
+
+ASK_OOK_SCHEMA = BASE_SCHEMA.extend(
+    {
+        cv.Optional(CONF_FILTER_LENGTH_ASK_OOK): cv.one_of(
+            *registers.FILTER_ASK_OOK_VAL
+        ),
+    }
+)
+
+CONFIG_SCHEMA = cv.All(
+    cv.rename_key(
+        CONF_MODULATION_TYPE, CONF_MODULATION, removed_in="2027.7.0", component=DOMAIN
+    ),
+    cv.rename_key(
+        CONF_SYMBOL_RATE, CONF_BITRATE, removed_in="2027.7.0", component=DOMAIN
+    ),
+    cv.rename_key(
+        CONF_FILTER_BANDWIDTH, CONF_BANDWIDTH, removed_in="2027.7.0", component=DOMAIN
+    ),
+    cv.rename_key(
+        CONF_FSK_DEVIATION, CONF_DEVIATION, removed_in="2027.7.0", component=DOMAIN
+    ),
+    cv.rename_key(
+        CONF_PACKET_LENGTH, CONF_PAYLOAD_LENGTH, removed_in="2027.7.0", component=DOMAIN
+    ),
+    cv.rename_key(
+        CONF_OUTPUT_POWER, CONF_PA_POWER, removed_in="2027.7.0", component=DOMAIN
+    ),
+    cv.rename_key(
+        CONF_WHITENING, CONF_WHITENING_ENABLE, removed_in="2027.7.0", component=DOMAIN
+    ),
+    _migrate_sync_bytes,
+    cv.typed_schema(
+        {
+            "2-FSK": FSK_SCHEMA,
+            "GFSK": FSK_SCHEMA,
+            "4-FSK": FSK_SCHEMA,
+            "ASK/OOK": ASK_OOK_SCHEMA,
+            "MSK": MSK_SCHEMA,
+        },
+        key=CONF_MODULATION,
+        default_type="ASK/OOK",
+        upper=False,
+    ),
 )
 
 
 async def to_code(config):
     var = await spi.new_spi_component(config)
 
-    for opt in CONFIG_MAP:
-        key = opt.schema
-        cg.add_optional(getattr(var, f"set_{key}"), config.get(key))
+    regs, pa_byte, effective_power = compute_registers(config)
+    reg_table = cg.shared_progmem_array("cc1101_regs", cg.uint8, regs)
+    cg.add(
+        var.set_initial_config(
+            reg_table, pa_byte, config[CONF_PA_POWER], effective_power
+        )
+    )
+    if config[CONF_PACKET_MODE]:
+        cg.add(var.set_packet_mode(True))
 
     await cg.add_pin(var.set_gdo0_pin, config.get(CONF_GDO0_PIN))
-    if (packet_length := config.get(CONF_PACKET_LENGTH)) is not None:
+    if (payload_length := config.get(CONF_PAYLOAD_LENGTH)) is not None:
         # packet_mode can also be switched on at run time, so this does not check it
-        if _is_long_packet(packet_length):
-            cg.add_define("USE_CC1101_LONG_PACKET")
-        if cg.is_template(packet_length):
-            lambda_ = await cg.process_lambda(
-                packet_length,
-                [(PACKET_TYPE.operator("ref").operator("const"), "x")],
-                return_type=cg.int32,
+        if _is_long_packet(payload_length):
+            add_long_packet_defines(
+                DOMAIN,
+                "CC1101",
+                lambda c: _is_long_packet(c.get(CONF_PAYLOAD_LENGTH)),
+                CONF_PAYLOAD_LENGTH,
+                min_buffer_size=RX_FIFO_SIZE,
+                max_length=MAX_LONG_PACKET_LENGTH,
             )
-            cg.add(var.set_packet_length_lambda(lambda_))
-        else:
-            cg.add(var.set_packet_length(packet_length))
+        await setup_payload_length(var, payload_length)
     if CONF_ON_PACKET in config:
         await automation.build_automation(
             var.get_packet_trigger(),
             [
-                (PACKET_TYPE, "x"),
+                (cg.ByteView, "x"),
                 (cg.float_, "freq_offset"),
                 (cg.float_, "rssi"),
                 (cg.uint8, "lqi"),
@@ -328,87 +345,80 @@ async def to_code(config):
         )
 
 
-CC1101_ACTION_SCHEMA = cv.Schema(
-    maybe_simple_id({cv.GenerateID(CONF_ID): cv.use_id(CC1101Component)})
+SEND_PACKET_ACTION_SCHEMA = register_radio_actions(
+    "cc1101",
+    CC1101Component,
+    no_args_calls=(
+        ("set_mode_tx", "set_mode_tx()"),
+        ("set_mode_rx", "set_mode_rx()"),
+        ("set_mode_standby", "set_mode_standby()"),
+        ("set_mode_sleep", "set_mode_sleep()"),
+        ("begin_tx", "begin_tx()"),
+        ("begin_rx", "begin_rx()"),
+        ("reset", "reset()"),
+        ("set_idle", "set_idle()"),
+        ("power_down", "power_down()"),
+        ("wake_up", "wake_up()"),
+    ),
+    # TX FIFO size
+    send_packet_validator=cv.All(validate_raw_data, cv.Length(max=64)),
 )
 
 
-for _name, _call in (
-    ("cc1101.begin_tx", "begin_tx()"),
-    ("cc1101.begin_rx", "begin_rx()"),
-    ("cc1101.reset", "reset()"),
-    ("cc1101.set_idle", "set_idle()"),
-    ("cc1101.power_down", "power_down()"),
-    ("cc1101.wake_up", "wake_up()"),
-):
-    automation.register_apply_action(
-        _name, CC1101_ACTION_SCHEMA, automation.ApplyCall(_call)
-    )
-
-
-def validate_raw_data(value):
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    if isinstance(value, list):
-        return cv.Schema([cv.hex_uint8_t])(value)
-    raise cv.Invalid(
-        "data must either be a string wrapped in quotes or a list of bytes"
-    )
-
-
-SEND_PACKET_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(CC1101Component),
-        # TX FIFO size
-        cv.Required(CONF_DATA): cv.templatable(
-            cv.All(validate_raw_data, cv.Length(max=64))
-        ),
-    },
-    key=CONF_DATA,
-)
-
-
-automation.register_apply_action(
-    "cc1101.send_packet",
-    SEND_PACKET_ACTION_SCHEMA,
-    automation.ApplyBytes(CONF_DATA, "transmit_packet({})"),
-)
-
-
-_CONFIG_VALIDATORS = {opt.schema: validator for opt, validator in CONFIG_MAP.items()}
-
-# Each key has a set_<key> action validated exactly like the config option.
 _SETTER_ACTIONS = (
-    (CONF_FREQUENCY, cg.float_),
-    (CONF_OUTPUT_POWER, cg.float_),
-    (CONF_MODULATION_TYPE, Modulation),
-    (CONF_SYMBOL_RATE, cg.float_),
-    (CONF_RX_ATTENUATION, RxAttenuation),
-    (CONF_DC_BLOCKING_FILTER, cg.bool_),
-    (CONF_MANCHESTER, cg.bool_),
-    (CONF_FILTER_BANDWIDTH, cg.float_),
-    (CONF_FSK_DEVIATION, cg.float_),
-    (CONF_MSK_DEVIATION, cg.uint8),
-    (CONF_CHANNEL, cg.uint8),
-    (CONF_CHANNEL_SPACING, cg.float_),
-    (CONF_IF_FREQUENCY, cg.float_),
+    (CONF_FREQUENCY, _VALIDATE_FREQUENCY, cg.float_, "set_frequency"),
+    (CONF_PA_POWER, _VALIDATE_PA_POWER, cg.float_, "set_pa_power"),
+    (CONF_OUTPUT_POWER, _VALIDATE_PA_POWER, cg.float_, "set_output_power"),
+    (
+        CONF_MODULATION,
+        cv.enum(MODULATION, upper=False),
+        Modulation,
+        "set_modulation",
+    ),
+    (
+        CONF_MODULATION_TYPE,
+        cv.enum(MODULATION, upper=False),
+        Modulation,
+        "set_modulation_type",
+    ),
+    (CONF_BITRATE, _VALIDATE_BITRATE, cg.float_, "set_bitrate"),
+    (CONF_SYMBOL_RATE, _VALIDATE_BITRATE, cg.float_, "set_symbol_rate"),
+    (
+        CONF_RX_ATTENUATION,
+        cv.enum(RX_ATTENUATION, upper=False),
+        RxAttenuation,
+        "set_rx_attenuation",
+    ),
+    (CONF_DC_BLOCKING_FILTER, cv.boolean, cg.bool_, "set_dc_blocking_filter"),
+    (CONF_MANCHESTER, cv.boolean, cg.bool_, "set_manchester"),
+    (CONF_BANDWIDTH, _VALIDATE_BANDWIDTH, cg.float_, "set_bandwidth"),
+    (CONF_FILTER_BANDWIDTH, _VALIDATE_BANDWIDTH, cg.float_, "set_filter_bandwidth"),
+    (CONF_DEVIATION, _VALIDATE_DEVIATION, cg.float_, "set_deviation"),
+    (CONF_FSK_DEVIATION, _VALIDATE_DEVIATION, cg.float_, "set_fsk_deviation"),
+    (CONF_MSK_DEVIATION, _VALIDATE_MSK_DEVIATION, cg.uint8, "set_msk_deviation"),
+    (CONF_CHANNEL, cv.uint8_t, cg.uint8, "set_channel"),
+    (
+        CONF_CHANNEL_SPACING,
+        _VALIDATE_CHANNEL_SPACING,
+        cg.float_,
+        "set_channel_spacing",
+    ),
+    (CONF_IF_FREQUENCY, _VALIDATE_IF_FREQUENCY, cg.float_, "set_if_frequency"),
 )
 
 
 def _register_setter_actions() -> None:
-    for conf_key, value_type in _SETTER_ACTIONS:
+    for action_key, validator, value_type, method in _SETTER_ACTIONS:
         automation.register_apply_action(
-            f"cc1101.set_{conf_key}",
+            f"cc1101.set_{action_key}",
             cv.maybe_simple_value(
                 {
                     cv.GenerateID(): cv.use_id(CC1101Component),
-                    cv.Required(CONF_VALUE): cv.templatable(
-                        _CONFIG_VALIDATORS[conf_key]
-                    ),
+                    cv.Required(CONF_VALUE): cv.templatable(validator),
                 },
                 key=CONF_VALUE,
             ),
-            automation.ApplyField(CONF_VALUE, f"set_{conf_key}", value_type),
+            automation.ApplyField(CONF_VALUE, method, value_type),
         )
 
 
