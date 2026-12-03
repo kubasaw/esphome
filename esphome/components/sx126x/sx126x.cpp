@@ -29,6 +29,9 @@ void SX126xListener::on_packet(std::span<const uint8_t> packet, float rssi, floa
 // Indexed by SX126xError.
 PROGMEM_STRING_TABLE(SX126xErrorStrings, "none", "timeout", "invalid payload", "radio not ready", "bus timeout",
                      "radio busy", "cancelled");
+PROGMEM_STRING_TABLE(SX126xCodingRateStrings, "4/5", "4/6", "4/7", "4/8");
+PROGMEM_STRING_TABLE(SX126xShapingStrings, "GAUSSIAN_BT_0_3", "GAUSSIAN_BT_0_5", "GAUSSIAN_BT_0_7", "GAUSSIAN_BT_1_0",
+                     "NONE");
 
 void SX126x::setup() {
   // setup pins
@@ -58,6 +61,13 @@ void SX126x::apply_(const RadioEffects &effects) {
   } else if (this->radio_.state() != RadioState::RADIO_STATE_NEEDS_CONFIGURATION) {
     this->enable_loop();
   }
+#ifdef USE_SX126X_LONG_PACKET
+  if (this->radio_.is_receiving_long_packet()) {
+    this->high_freq_.start();
+  } else {
+    this->high_freq_.stop();
+  }
+#endif
   this->watch_configuration_();
   // The packet buffer is borrowed from the status report until listeners return;
   // loop() will not refill it meanwhile.
@@ -225,24 +235,20 @@ void SX126x::dump_config() {
                 "  Bandwidth: %" PRIu32 " Hz\n"
                 "  PA Power: %" PRId8 " dBm\n"
                 "  PA Ramp: %" PRIu16 " us\n"
-                "  Payload Length: %" PRIu8 "\n"
+                "  Payload Length: %" PRIu16 "\n"
                 "  CRC Enable: %s\n"
-                "  Rx Start: %s",
+                "  Rx Boost: %s\n"
+                "  Rx Start: %s\n"
+                "  Use DC-DC: %s",
                 this->version_, this->requested_profile_.frequency,
                 SX126xCommands::bandwidth_hz(this->requested_profile_.bandwidth), this->requested_profile_.pa_power,
-                SX126xCommands::ramp_us(this->requested_profile_.pa_ramp), this->requested_profile_.payload_length,
-                TRUEFALSE(this->requested_profile_.crc_enable), TRUEFALSE(this->requested_profile_.rx_start));
+                SX126xCommands::ramp_us(this->requested_profile_.pa_ramp),
+                static_cast<uint16_t>(this->requested_profile_.payload_length),
+                TRUEFALSE(this->requested_profile_.crc_enable), TRUEFALSE(this->requested_profile_.rx_boost),
+                TRUEFALSE(this->requested_profile_.rx_start), TRUEFALSE(this->requested_profile_.use_dcdc));
   if (this->requested_profile_.modulation == PACKET_TYPE_GFSK) {
-    const char *shaping = "NONE";
-    if (this->requested_profile_.shaping == GAUSSIAN_BT_0_3) {
-      shaping = "GAUSSIAN_BT_0_3";
-    } else if (this->requested_profile_.shaping == GAUSSIAN_BT_0_5) {
-      shaping = "GAUSSIAN_BT_0_5";
-    } else if (this->requested_profile_.shaping == GAUSSIAN_BT_0_7) {
-      shaping = "GAUSSIAN_BT_0_7";
-    } else if (this->requested_profile_.shaping == GAUSSIAN_BT_1_0) {
-      shaping = "GAUSSIAN_BT_1_0";
-    }
+    const uint8_t s = this->requested_profile_.shaping;
+    const auto *shaping = SX126xShapingStrings::get_log_str(s >= GAUSSIAN_BT_0_3 ? s - GAUSSIAN_BT_0_3 : 4, 4);
     ESP_LOGCONFIG(TAG,
                   "  Modulation: FSK\n"
                   "  Deviation: %" PRIu32 " Hz\n"
@@ -250,23 +256,16 @@ void SX126x::dump_config() {
                   "  Preamble Size: %" PRIu16 "\n"
                   "  Preamble Detect: %" PRIu16 "\n"
                   "  Bitrate: %" PRIu32 "b/s",
-                  this->requested_profile_.deviation, shaping, this->requested_profile_.preamble_size,
+                  this->requested_profile_.deviation, LOG_STR_ARG(shaping), this->requested_profile_.preamble_size,
                   this->requested_profile_.preamble_detect, this->requested_profile_.bitrate);
   } else if (this->requested_profile_.modulation == PACKET_TYPE_LORA) {
-    const char *cr = "4/8";
-    if (this->requested_profile_.coding_rate == LORA_CR_4_5) {
-      cr = "4/5";
-    } else if (this->requested_profile_.coding_rate == LORA_CR_4_6) {
-      cr = "4/6";
-    } else if (this->requested_profile_.coding_rate == LORA_CR_4_7) {
-      cr = "4/7";
-    }
+    const auto *cr = SX126xCodingRateStrings::get_log_str(this->requested_profile_.coding_rate - LORA_CR_4_5, 3);
     ESP_LOGCONFIG(TAG,
                   "  Modulation: LORA\n"
                   "  Spreading Factor: %" PRIu8 "\n"
                   "  Coding Rate: %s\n"
                   "  Preamble Size: %" PRIu16,
-                  this->requested_profile_.spreading_factor, cr, this->requested_profile_.preamble_size);
+                  this->requested_profile_.spreading_factor, LOG_STR_ARG(cr), this->requested_profile_.preamble_size);
   }
   if (this->requested_profile_.sync_size != 0) {
     char hex_buf[17];  // 8 bytes max = 16 hex chars + null

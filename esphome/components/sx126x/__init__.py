@@ -1,26 +1,35 @@
-from typing import Any
-
 from esphome import automation, pins
 import esphome.codegen as cg
-from esphome.components import spi
+from esphome.components import radio_common, spi
 from esphome.components.const import (
     CONF_BANDWIDTH,
     CONF_BITRATE,
+    CONF_CODING_RATE,
     CONF_CRC_ENABLE,
     CONF_DEVIATION,
+    CONF_DIO1_PIN,
     CONF_MODULATION,
     CONF_ON_PACKET,
     CONF_PA_POWER,
     CONF_PA_RAMP,
     CONF_PAYLOAD_LENGTH,
+    CONF_PREAMBLE_DETECT,
     CONF_PREAMBLE_SIZE,
     CONF_RST_PIN,
     CONF_RX_START,
     CONF_SHAPING,
+    CONF_SPREADING_FACTOR,
     CONF_SYNC_VALUE,
 )
+from esphome.components.radio_common import (
+    MAX_LONG_PACKET_LENGTH,
+    add_long_packet_defines,
+    is_long_packet_length,
+    long_packet_buffer_size,
+    setup_payload_length,
+)
 import esphome.config_validation as cv
-from esphome.const import CONF_BUSY_PIN, CONF_DATA, CONF_FREQUENCY
+from esphome.const import CONF_BUSY_PIN, CONF_FREQUENCY
 from esphome.core import TimePeriod
 from esphome.types import ConfigType
 
@@ -31,25 +40,24 @@ DEPENDENCIES = ["spi"]
 
 CONF_SX126X_ID = "sx126x_id"
 
-CONF_CODING_RATE = "coding_rate"
 CONF_COLD = "cold"
 CONF_CRC_INVERTED = "crc_inverted"
 CONF_CRC_SIZE = "crc_size"
 CONF_CRC_POLYNOMIAL = "crc_polynomial"
 CONF_CRC_INITIAL = "crc_initial"
-CONF_DIO1_PIN = "dio1_pin"
 CONF_HW_VERSION = "hw_version"
-CONF_PREAMBLE_DETECT = "preamble_detect"
 CONF_RF_SWITCH = "rf_switch"
-CONF_SPREADING_FACTOR = "spreading_factor"
+CONF_RX_BOOST = "rx_boost"
 CONF_TCXO_VOLTAGE = "tcxo_voltage"
 CONF_TCXO_DELAY = "tcxo_delay"
+CONF_USE_DCDC = "use_dcdc"
 CONF_WHITENING_ENABLE = "whitening_enable"
 CONF_WHITENING_INITIAL = "whitening_initial"
 
 sx126x_ns = cg.esphome_ns.namespace("sx126x")
 SX126x = sx126x_ns.class_("SX126x", cg.Component)
 SX126xListener = sx126x_ns.class_("SX126xListener")
+RadioProfile = sx126x_ns.struct("RadioProfile")
 SX126xBw = sx126x_ns.enum("SX126xBw")
 SX126xPacketType = sx126x_ns.enum("SX126xPacketType")
 SX126xTcxoCtrl = sx126x_ns.enum("SX126xTcxoCtrl")
@@ -57,7 +65,7 @@ SX126xRampTime = sx126x_ns.enum("SX126xRampTime")
 SX126xPulseShape = sx126x_ns.enum("SX126xPulseShape")
 SX126xLoraCr = sx126x_ns.enum("SX126xLoraCr")
 
-BW = {
+FSK_BW = {
     "4_8kHz": SX126xBw.SX126X_BW_4800,
     "5_8kHz": SX126xBw.SX126X_BW_5800,
     "7_3kHz": SX126xBw.SX126X_BW_7300,
@@ -79,6 +87,9 @@ BW = {
     "312_0kHz": SX126xBw.SX126X_BW_312000,
     "373_6kHz": SX126xBw.SX126X_BW_373600,
     "467_0kHz": SX126xBw.SX126X_BW_467000,
+}
+
+LORA_BW = {
     "7_8kHz": SX126xBw.SX126X_BW_7810,
     "10_4kHz": SX126xBw.SX126X_BW_10420,
     "15_6kHz": SX126xBw.SX126X_BW_15630,
@@ -90,6 +101,8 @@ BW = {
     "250_0kHz": SX126xBw.SX126X_BW_250000,
     "500_0kHz": SX126xBw.SX126X_BW_500000,
 }
+
+BW = {**FSK_BW, **LORA_BW}
 
 CODING_RATE = SX126xLoraCr.options(
     "CR_4_5", "CR_4_6", "CR_4_7", "CR_4_8", prefix="LORA_"
@@ -133,91 +146,68 @@ SHAPING = {
 }
 
 
-def validate_raw_data(value: Any) -> bytes | list[int]:
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    if isinstance(value, list):
-        return cv.Schema([cv.hex_uint8_t])(value)
-    raise cv.Invalid(
-        "data must either be a string wrapped in quotes or a list of bytes"
-    )
-
-
 MAX_PACKET_SIZE = 255
 # The radio sends packets of 1 to MAX_PACKET_SIZE bytes.
-validate_packet_data = cv.All(validate_raw_data, cv.Length(min=1, max=MAX_PACKET_SIZE))
+validate_packet_data = radio_common.validate_packet_data(MAX_PACKET_SIZE)
 
 
-def validate_config(config: ConfigType) -> ConfigType:
-    lora_bws = [
-        "7_8kHz",
-        "10_4kHz",
-        "15_6kHz",
-        "20_8kHz",
-        "31_3kHz",
-        "41_7kHz",
-        "62_5kHz",
-        "125_0kHz",
-        "250_0kHz",
-        "500_0kHz",
-    ]
-    if config[CONF_MODULATION] == "LORA":
-        if config[CONF_BANDWIDTH] not in lora_bws:
-            raise cv.Invalid(f"{config[CONF_BANDWIDTH]} is not available with LORA")
-        if config[CONF_PREAMBLE_SIZE] < 6:
-            raise cv.Invalid("Minimum 'preamble_size' is 6 with LORA")
-        if config[CONF_SPREADING_FACTOR] == 6 and config[CONF_PAYLOAD_LENGTH] == 0:
-            raise cv.Invalid("Payload length must be set when spreading factor is 6")
-    else:
-        if config[CONF_BANDWIDTH] in lora_bws:
-            raise cv.Invalid(f"{config[CONF_BANDWIDTH]} is not available with FSK")
-        if config[CONF_PREAMBLE_DETECT] > len(config[CONF_SYNC_VALUE]):
-            raise cv.Invalid("Preamble detection length must be <= sync value length")
+def is_long_packet(config: ConfigType) -> bool:
+    """Whether config uses long packet RX (payload_length above 255 or lambda)."""
+    if config.get(CONF_MODULATION) == "LORA":
+        return False
+    return is_long_packet_length(config[CONF_PAYLOAD_LENGTH], MAX_PACKET_SIZE)
+
+
+def long_packet_size(config: ConfigType) -> int:
+    """The largest packet a long packet config receives."""
+    return long_packet_buffer_size(config[CONF_PAYLOAD_LENGTH], MAX_LONG_PACKET_LENGTH)
+
+
+def _validate_lora(config: ConfigType) -> ConfigType:
+    if config[CONF_SPREADING_FACTOR] == 6 and config[CONF_PAYLOAD_LENGTH] == 0:
+        raise cv.Invalid(
+            "Payload length must be set when spreading factor is 6",
+            path=[CONF_PAYLOAD_LENGTH],
+        )
+    return config
+
+
+def _validate_fsk(config: ConfigType) -> ConfigType:
+    if config[CONF_PREAMBLE_DETECT] > len(config[CONF_SYNC_VALUE]):
+        raise cv.Invalid(
+            "Preamble detection length must be <= sync value length",
+            path=[CONF_PREAMBLE_DETECT],
+        )
+    if is_long_packet(config) and config[CONF_CRC_ENABLE]:
+        raise cv.Invalid(
+            f"crc_enable is not available with payload_length > {MAX_PACKET_SIZE}"
+            " or a lambda",
+            path=[CONF_CRC_ENABLE],
+        )
     return config
 
 
 validate_frequency = cv.All(cv.frequency, cv.int_range(min=int(137e6), max=int(1020e6)))
 
 
-CONFIG_SCHEMA = (
+BASE_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(SX126x),
-            cv.Optional(CONF_BANDWIDTH, default="125_0kHz"): cv.enum(BW),
-            cv.Optional(CONF_BITRATE, default=4800): cv.int_range(min=600, max=300000),
             cv.Required(CONF_BUSY_PIN): pins.gpio_input_pin_schema,
-            cv.Optional(CONF_CODING_RATE, default="CR_4_5"): cv.enum(CODING_RATE),
             cv.Optional(CONF_CRC_ENABLE, default=False): cv.boolean,
-            cv.Optional(CONF_CRC_INVERTED, default=True): cv.boolean,
-            cv.Optional(CONF_CRC_SIZE, default=2): cv.int_range(min=1, max=2),
-            cv.Optional(CONF_CRC_POLYNOMIAL, default=0x1021): cv.All(
-                cv.hex_int, cv.Range(min=0, max=0xFFFF)
-            ),
-            cv.Optional(CONF_CRC_INITIAL, default=0x1D0F): cv.All(
-                cv.hex_int, cv.Range(min=0, max=0xFFFF)
-            ),
-            cv.Optional(CONF_DEVIATION, default="5kHz"): cv.All(
-                cv.frequency, cv.int_range(min=0, max=100000)
-            ),
             cv.Required(CONF_DIO1_PIN): pins.gpio_input_pin_schema,
             cv.Required(CONF_FREQUENCY): validate_frequency,
             cv.Required(CONF_HW_VERSION): cv.one_of(
                 "sx1261", "sx1262", "sx1268", "llcc68", lower=True
             ),
-            cv.Required(CONF_MODULATION): cv.enum(MOD),
             cv.Optional(CONF_ON_PACKET): automation.validate_automation(single=True),
             cv.Optional(CONF_PA_POWER, default=17): cv.int_range(min=-3, max=22),
             cv.Optional(CONF_PA_RAMP, default="40us"): cv.enum(RAMP),
-            cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.int_range(
-                min=0, max=MAX_PACKET_SIZE
-            ),
-            cv.Optional(CONF_PREAMBLE_DETECT, default=2): cv.int_range(min=0, max=4),
-            cv.Optional(CONF_PREAMBLE_SIZE, default=8): cv.int_range(min=1, max=65535),
             cv.Required(CONF_RST_PIN): pins.gpio_output_pin_schema,
+            cv.Optional(CONF_RX_BOOST, default=False): cv.boolean,
             cv.Optional(CONF_RX_START, default=True): cv.boolean,
             cv.Required(CONF_RF_SWITCH): cv.boolean,
-            cv.Optional(CONF_SHAPING, default="NONE"): cv.enum(SHAPING),
-            cv.Optional(CONF_SPREADING_FACTOR, default=7): cv.int_range(min=6, max=12),
             cv.Optional(CONF_SYNC_VALUE, default=[]): cv.All(
                 cv.ensure_list(cv.hex_uint8_t), cv.Length(max=8)
             ),
@@ -226,15 +216,60 @@ CONFIG_SCHEMA = (
                 cv.positive_time_period_microseconds,
                 cv.Range(max=TimePeriod(microseconds=262144000)),
             ),
-            cv.Optional(CONF_WHITENING_ENABLE, default=False): cv.boolean,
-            cv.Optional(CONF_WHITENING_INITIAL, default=0x0100): cv.All(
-                cv.hex_int, cv.Range(min=0, max=0x1FF)
-            ),
+            cv.Optional(CONF_USE_DCDC, default=False): cv.boolean,
         },
     )
     .extend(cv.COMPONENT_SCHEMA)
     .extend(spi.spi_device_schema(True, 8e6, "mode0"))
-    .add_extra(validate_config)
+)
+
+LORA_SCHEMA = BASE_SCHEMA.extend(
+    {
+        cv.Optional(CONF_BANDWIDTH, default="125_0kHz"): cv.enum(LORA_BW),
+        cv.Optional(CONF_CODING_RATE, default="CR_4_5"): cv.enum(CODING_RATE),
+        cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.int_range(
+            min=0, max=MAX_PACKET_SIZE
+        ),
+        cv.Optional(CONF_PREAMBLE_SIZE, default=8): cv.int_range(min=6, max=65535),
+        cv.Optional(CONF_SPREADING_FACTOR, default=7): cv.int_range(min=6, max=12),
+    }
+).add_extra(_validate_lora)
+
+FSK_SCHEMA = BASE_SCHEMA.extend(
+    {
+        cv.Optional(CONF_BANDWIDTH, default="156_2kHz"): cv.enum(FSK_BW),
+        cv.Optional(CONF_BITRATE, default=4800): cv.int_range(min=600, max=300000),
+        cv.Optional(CONF_CRC_INVERTED, default=True): cv.boolean,
+        cv.Optional(CONF_CRC_SIZE, default=2): cv.int_range(min=1, max=2),
+        cv.Optional(CONF_CRC_POLYNOMIAL, default=0x1021): cv.All(
+            cv.hex_int, cv.Range(min=0, max=0xFFFF)
+        ),
+        cv.Optional(CONF_CRC_INITIAL, default=0x1D0F): cv.All(
+            cv.hex_int, cv.Range(min=0, max=0xFFFF)
+        ),
+        cv.Optional(CONF_DEVIATION, default="5kHz"): cv.All(
+            cv.frequency, cv.int_range(min=0, max=100000)
+        ),
+        cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.templatable(
+            cv.int_range(min=0, max=MAX_LONG_PACKET_LENGTH)
+        ),
+        cv.Optional(CONF_PREAMBLE_DETECT, default=2): cv.int_range(min=0, max=4),
+        cv.Optional(CONF_PREAMBLE_SIZE, default=8): cv.int_range(min=1, max=65535),
+        cv.Optional(CONF_SHAPING, default="NONE"): cv.enum(SHAPING),
+        cv.Optional(CONF_WHITENING_ENABLE, default=False): cv.boolean,
+        cv.Optional(CONF_WHITENING_INITIAL, default=0x0100): cv.All(
+            cv.hex_int, cv.Range(min=0, max=0x1FF)
+        ),
+    }
+).add_extra(_validate_fsk)
+
+CONFIG_SCHEMA = cv.typed_schema(
+    {
+        "LORA": LORA_SCHEMA,
+        "FSK": FSK_SCHEMA,
+    },
+    key=CONF_MODULATION,
+    upper=True,
 )
 
 
@@ -253,51 +288,77 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_dio1_pin, config.get(CONF_DIO1_PIN))
     await cg.add_pin(var.set_rst_pin, config[CONF_RST_PIN])
     await cg.add_pin(var.set_busy_pin, config[CONF_BUSY_PIN])
-    cg.add(var.set_bandwidth(config[CONF_BANDWIDTH]))
-    cg.add(var.set_frequency(config[CONF_FREQUENCY]))
-    if config[CONF_HW_VERSION] == "sx1261":
-        cg.add(var.set_sx1261(True))
-    cg.add(var.set_deviation(config[CONF_DEVIATION]))
-    cg.add(var.set_modulation(config[CONF_MODULATION]))
-    cg.add(var.set_pa_ramp(config[CONF_PA_RAMP]))
-    cg.add(var.set_pa_power(config[CONF_PA_POWER]))
-    cg.add(var.set_shaping(config[CONF_SHAPING]))
-    cg.add(var.set_bitrate(config[CONF_BITRATE]))
-    cg.add(var.set_crc_enable(config[CONF_CRC_ENABLE]))
-    cg.add(var.set_crc_inverted(config[CONF_CRC_INVERTED]))
-    cg.add(var.set_crc_size(config[CONF_CRC_SIZE]))
-    cg.add(var.set_crc_polynomial(config[CONF_CRC_POLYNOMIAL]))
-    cg.add(var.set_crc_initial(config[CONF_CRC_INITIAL]))
-    cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
-    cg.add(var.set_preamble_size(config[CONF_PREAMBLE_SIZE]))
-    cg.add(var.set_preamble_detect(config[CONF_PREAMBLE_DETECT]))
-    cg.add(var.set_coding_rate(config[CONF_CODING_RATE]))
-    cg.add(var.set_spreading_factor(config[CONF_SPREADING_FACTOR]))
-    cg.add(var.set_sync_value(config[CONF_SYNC_VALUE]))
-    cg.add(var.set_rx_start(config[CONF_RX_START]))
-    cg.add(var.set_rf_switch(config[CONF_RF_SWITCH]))
-    cg.add(var.set_tcxo_voltage(config[CONF_TCXO_VOLTAGE]))
-    cg.add(var.set_tcxo_delay(config[CONF_TCXO_DELAY]))
-    cg.add(var.set_whitening_enable(config[CONF_WHITENING_ENABLE]))
-    cg.add(var.set_whitening_initial(config[CONF_WHITENING_INITIAL]))
 
-
-NO_ARGS_ACTION_SCHEMA = automation.maybe_simple_id(
-    {
-        cv.GenerateID(): cv.use_id(SX126x),
-    }
-)
-
-
-for _name, _call in (
-    ("sx126x.run_image_cal", "run_image_cal()"),
-    ("sx126x.set_mode_tx", "set_mode_tx()"),
-    ("sx126x.set_mode_rx", "set_mode_rx()"),
-    ("sx126x.set_mode_standby", "set_mode_standby(sx126x::STDBY_XOSC)"),
-):
-    automation.register_apply_action(
-        _name, NO_ARGS_ACTION_SCHEMA, automation.ApplyCall(_call)
+    # Fields must stay in exact RadioProfile declaration order (C++20 designated initializers)
+    _profile_keys = (
+        CONF_BITRATE,
+        CONF_DEVIATION,
+        CONF_FREQUENCY,
+        CONF_TCXO_DELAY,
+        CONF_CRC_POLYNOMIAL,
+        CONF_CRC_INITIAL,
+        CONF_WHITENING_INITIAL,
+        CONF_PREAMBLE_DETECT,
+        CONF_PREAMBLE_SIZE,
+        CONF_BANDWIDTH,
+        CONF_CRC_SIZE,
+        CONF_TCXO_VOLTAGE,
+        CONF_CODING_RATE,
+        CONF_MODULATION,
+        CONF_PA_RAMP,
+        CONF_SHAPING,
+        CONF_SPREADING_FACTOR,
+        CONF_PA_POWER,
+        "sx1261",
+        CONF_CRC_ENABLE,
+        CONF_CRC_INVERTED,
+        CONF_WHITENING_ENABLE,
+        CONF_RX_BOOST,
+        CONF_RX_START,
+        CONF_RF_SWITCH,
+        CONF_USE_DCDC,
     )
+    fields: list[tuple[str, object]] = []
+    for key in _profile_keys:
+        if key == CONF_MODULATION:
+            fields.append((key, MOD[config[CONF_MODULATION]]))
+        elif key == "sx1261":
+            if config[CONF_HW_VERSION] == "sx1261":
+                fields.append((key, True))
+        elif key in config:
+            fields.append((key, config[key]))
+    if sync_value := config[CONF_SYNC_VALUE]:
+        fields.extend((("sync_value", sync_value), ("sync_size", len(sync_value))))
+    cg.add(var.set_profile(cg.StructInitializer(RadioProfile, *fields)))
+
+    if config[CONF_MODULATION] == "LORA":
+        cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
+    else:
+        if is_long_packet(config):
+            add_long_packet_defines(
+                DOMAIN,
+                "SX126X",
+                is_long_packet,
+                CONF_PAYLOAD_LENGTH,
+                min_buffer_size=MAX_PACKET_SIZE,
+                max_length=MAX_LONG_PACKET_LENGTH,
+            )
+        await setup_payload_length(var, config[CONF_PAYLOAD_LENGTH])
+
+
+SEND_PACKET_ACTION_SCHEMA = radio_common.register_radio_actions(
+    DOMAIN,
+    SX126x,
+    no_args_calls=(
+        ("run_image_cal", "run_image_cal()"),
+        ("set_mode_tx", "set_mode_tx()"),
+        ("set_mode_rx", "set_mode_rx()"),
+        ("set_mode_standby", "set_mode_standby(sx126x::STDBY_XOSC)"),
+    ),
+    send_packet_validator=validate_packet_data,
+    send_packet_stack=MAX_PACKET_SIZE,
+    frequency_validator=validate_frequency,
+)
 
 SET_MODE_SLEEP_ACTION_SCHEMA = automation.maybe_simple_id(
     {
@@ -310,36 +371,4 @@ automation.register_apply_action(
     "sx126x.set_mode_sleep",
     SET_MODE_SLEEP_ACTION_SCHEMA,
     automation.ApplyField(CONF_COLD, "set_mode_sleep", cg.bool_),
-)
-
-
-SEND_PACKET_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(SX126x),
-        cv.Required(CONF_DATA): cv.templatable(validate_packet_data),
-    },
-    key=CONF_DATA,
-)
-
-
-automation.register_apply_action(
-    "sx126x.send_packet",
-    SEND_PACKET_ACTION_SCHEMA,
-    automation.ApplyBytes(CONF_DATA, "transmit_packet({})", stack=MAX_PACKET_SIZE),
-)
-
-
-SET_FREQUENCY_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(SX126x),
-        cv.Required(CONF_FREQUENCY): cv.templatable(validate_frequency),
-    },
-    key=CONF_FREQUENCY,
-)
-
-
-automation.register_apply_action(
-    "sx126x.set_frequency",
-    SET_FREQUENCY_ACTION_SCHEMA,
-    automation.ApplyField(CONF_FREQUENCY, "retune", cg.uint32),
 )

@@ -2,6 +2,7 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/helpers.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -53,6 +54,13 @@ ConfigurationResult SX126xCommands::configure(const RadioProfile &profile, std::
   applied.modulation = profile.modulation;
   applied.rx_start = profile.rx_start;
   applied.preamble_hold_ms = preamble_hold_ms(profile);
+#ifdef USE_SX126X_LONG_PACKET
+  applied.payload_length_func = profile.payload_length_func;
+  if (applied.is_long_packet() && profile.bitrate > 0) {
+    // Drop a stalled packet after the airtime of one full 256-byte ring buffer
+    applied.idle_timeout_ms = std::max<uint32_t>((8u * 256u * 1000u) / profile.bitrate, 50u);
+  }
+#endif
   this->receiving_ = false;
   encode_packet_params(profile, applied);
   uint8_t buf[8];
@@ -78,6 +86,12 @@ ConfigurationResult SX126xCommands::configure(const RadioProfile &profile, std::
   if (profile.rf_switch) {
     buf[0] = 0x01;
     this->write_opcode_(RADIO_SET_RFSWITCHMODE, buf, 1);
+  }
+
+  // regulator mode (0x00 = LDO, 0x01 = DC-DC)
+  if (profile.use_dcdc) {
+    buf[0] = 0x01;
+    this->write_opcode_(RADIO_SET_REGULATORMODE, buf, 1);
   }
 
   // check silicon version to make sure hw is ok
@@ -177,9 +191,15 @@ ConfigurationResult SX126xCommands::configure(const RadioProfile &profile, std::
     }
   }
 
+  // rx gain (0x96 = boosted, chip default 0x94 = power saving)
+  if (profile.rx_boost) {
+    buf[0] = 0x96;
+    this->write_register_(REG_RX_GAIN, buf, 1);
+  }
+
   // switch to rx or sleep
   if (profile.rx_start) {
-    this->receive();
+    this->receive(applied.is_long_packet());
   } else {
     this->sleep();
   }
@@ -203,9 +223,9 @@ void SX126xCommands::encode_packet_params(const RadioProfile &profile, AppliedPr
     buf[2] = (profile.preamble_detect > 0) ? ((profile.preamble_detect - 1) | 0x04) : 0x00;
     buf[3] = profile.sync_size * 8;
     buf[4] = 0x00;
-    buf[5] = (profile.payload_length > 0) ? 0x00 : 0x01;
-    buf[6] = payload_length;
-    if (profile.crc_enable) {
+    buf[5] = (profile.payload_length > 0 || profile.is_long_packet()) ? 0x00 : 0x01;
+    buf[6] = profile.is_long_packet() ? 0xFF : payload_length;
+    if (profile.crc_enable && !profile.is_long_packet()) {
       buf[7] = (profile.crc_inverted ? 0x04 : 0x00) + (profile.crc_size & 0x02);
     } else {
       buf[7] = 0x01;
@@ -256,16 +276,25 @@ void SX126xCommands::set_dio_irq_params_(uint16_t flags, uint16_t dio1) {
   this->write_opcode_(RADIO_SET_DIOIRQPARAMS, buf, 8);
 }
 
-void SX126xCommands::receive() {
-  // A detected preamble, valid header or sync word is flagged for SX126xRadio, but not signalled on DIO1
-  const uint16_t irq = IRQ_RX_DONE | IRQ_RX_TX_TIMEOUT | IRQ_CRC_ERROR;
-  this->set_dio_irq_params_(irq | IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID | IRQ_SYNCWORD_VALID, irq);
-
+void SX126xCommands::receive(bool long_packet) {
   uint8_t buf[3];
+  if (long_packet) {
+    this->set_dio_irq_params_(IRQ_SYNCWORD_VALID, IRQ_SYNCWORD_VALID);
+    buf[0] = 0x00;
+    buf[1] = 0x00;
+    this->write_opcode_(RADIO_SET_BUFFERBASEADDRESS, buf, 2);
+    buf[0] = 0xFF;
+    this->write_register_(REG_RX_TX_PAYLOAD_LEN, buf, 1);
+    this->clear_irqs();
+  } else {
+    // A detected preamble, valid header or sync word is flagged for SX126xRadio, but not signalled on DIO1
+    const uint16_t irq = IRQ_RX_DONE | IRQ_RX_TX_TIMEOUT | IRQ_CRC_ERROR;
+    this->set_dio_irq_params_(irq | IRQ_PREAMBLE_DETECTED | IRQ_HEADER_VALID | IRQ_SYNCWORD_VALID, irq);
 
-  // set timeout to 0
-  buf[0] = 0x00;
-  this->write_opcode_(RADIO_SET_LORASYMBTIMEOUT, buf, 1);
+    // set timeout to 0
+    buf[0] = 0x00;
+    this->write_opcode_(RADIO_SET_LORASYMBTIMEOUT, buf, 1);
+  }
 
   // switch to continuous mode rx
   buf[0] = 0xFF;
@@ -369,5 +398,28 @@ void SX126xCommands::read_packet(uint8_t modulation, std::span<uint8_t, SX126X_M
   const uint8_t header[] = {RADIO_READ_BUFFER, data[1], 0};
   this->spi_device_.read(header, packet.first(length));
 }
+
+#ifdef USE_SX126X_LONG_PACKET
+uint8_t SX126xCommands::read_rx_addr_pointer() {
+  uint8_t ptr = 0;
+  this->read_register_(REG_RX_ADDR_POINTER, &ptr, 1);
+  return ptr;
+}
+
+void SX126xCommands::read_buffer(uint8_t offset, std::span<uint8_t> dest) {
+  const uint8_t header[] = {RADIO_READ_BUFFER, offset, 0};
+  this->spi_device_.read(header, dest);
+}
+
+void SX126xCommands::write_rx_tx_payload_len(uint8_t length) {
+  this->write_register_(REG_RX_TX_PAYLOAD_LEN, &length, 1);
+}
+
+float SX126xCommands::read_fsk_sync_rssi() {
+  uint8_t data[3]{};
+  this->read_opcode_(RADIO_GET_PACKETSTATUS, data, 3);
+  return data[1] / -2.0f;
+}
+#endif
 
 }  // namespace esphome::sx126x

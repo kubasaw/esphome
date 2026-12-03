@@ -1,0 +1,44 @@
+packages:
+  spi: !include ../../test_build_components/common/spi/esp32-idf.yaml
+
+sx126x:
+  # Above the 255 byte payload register: circular 256 byte buffer drained from SYNCWORD_VALID
+  - id: transceiver_long_fixed
+    cs_pin: GPIO5
+    rst_pin: GPIO4
+    busy_pin: GPIO16
+    dio1_pin: GPIO17
+    hw_version: sx1262
+    rf_switch: true
+    frequency: 433920000
+    modulation: FSK
+    bandwidth: 156_2kHz
+    sync_value: [0x54, 0x3D]
+    payload_length: 1024
+    on_packet:
+      then:
+        - lambda: 'ESP_LOGD("sx126x", "long packet %u bytes", x.size());'
+
+  # Length taken from the packet header
+  - id: transceiver_long_lambda
+    cs_pin: GPIO25
+    rst_pin: GPIO26
+    busy_pin: GPIO27
+    dio1_pin: GPIO14
+    hw_version: sx1262
+    rf_switch: true
+    rx_boost: true
+    use_dcdc: true
+    frequency: 868950000
+    modulation: FSK
+    bandwidth: 234_3kHz
+    bitrate: 100000
+    deviation: 50kHz
+    sync_value: [0x54, 0x3D]
+    payload_length: !lambda |-
+      if (x.size() < 3) return 0;
+      if (x[0] != 0x54) return -1;
+      return x[2] + 12;
+    on_packet:
+      then:
+        - lambda: 'ESP_LOGD("sx126x", "lambda packet %u bytes rssi %.1f", x.size(), rssi);'

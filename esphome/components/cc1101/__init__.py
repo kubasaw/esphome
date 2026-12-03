@@ -5,6 +5,12 @@ from esphome.automation import maybe_simple_id
 import esphome.codegen as cg
 from esphome.components import spi
 from esphome.components.const import CONF_CRC_ENABLE, CONF_ON_PACKET, CONF_PACKET_MODE
+from esphome.components.radio_common import (
+    MAX_LONG_PACKET_LENGTH,
+    is_long_packet_length,
+    setup_payload_length,
+    validate_raw_data,
+)
 import esphome.config_validation as cv
 from esphome.const import (
     CONF_CHANNEL,
@@ -252,7 +258,7 @@ CONFIG_MAP = {
 
 def _is_long_packet(packet_length: Any) -> bool:
     """A packet_length that does not fit the RX FIFO, or is a lambda."""
-    return cg.is_template(packet_length) or (packet_length or 0) > RX_FIFO_SIZE
+    return is_long_packet_length(packet_length, RX_FIFO_SIZE)
 
 
 def _validate_packet_mode(config: ConfigType) -> ConfigType:
@@ -282,7 +288,7 @@ CONFIG_SCHEMA = cv.All(
             cv.GenerateID(): cv.declare_id(CC1101Component),
             cv.Optional(CONF_GDO0_PIN): pins.internal_gpio_input_pin_schema,
             cv.Optional(CONF_PACKET_LENGTH): cv.templatable(
-                cv.int_range(min=0, max=1024)
+                cv.int_range(min=0, max=MAX_LONG_PACKET_LENGTH)
             ),
             cv.Optional(CONF_ON_PACKET): automation.validate_automation(single=True),
         }
@@ -306,15 +312,13 @@ async def to_code(config):
         # packet_mode can also be switched on at run time, so this does not check it
         if _is_long_packet(packet_length):
             cg.add_define("USE_CC1101_LONG_PACKET")
-        if cg.is_template(packet_length):
-            lambda_ = await cg.process_lambda(
-                packet_length,
-                [(PACKET_TYPE.operator("ref").operator("const"), "x")],
-                return_type=cg.int32,
-            )
-            cg.add(var.set_packet_length_lambda(lambda_))
-        else:
-            cg.add(var.set_packet_length(packet_length))
+        await setup_payload_length(
+            var,
+            packet_length,
+            lambda_setter="set_packet_length_lambda",
+            value_setter="set_packet_length",
+            arg_type=PACKET_TYPE.operator("ref").operator("const"),
+        )
     if CONF_ON_PACKET in config:
         await automation.build_automation(
             var.get_packet_trigger(),
@@ -343,16 +347,6 @@ for _name, _call in (
 ):
     automation.register_apply_action(
         _name, CC1101_ACTION_SCHEMA, automation.ApplyCall(_call)
-    )
-
-
-def validate_raw_data(value):
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    if isinstance(value, list):
-        return cv.Schema([cv.hex_uint8_t])(value)
-    raise cv.Invalid(
-        "data must either be a string wrapped in quotes or a list of bytes"
     )
 
 

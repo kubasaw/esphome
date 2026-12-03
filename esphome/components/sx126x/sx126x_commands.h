@@ -4,7 +4,6 @@
 #include <span>
 
 namespace esphome::sx126x {
-static constexpr size_t SX126X_MAX_PACKET_SIZE = 255;
 enum class ConfigurationResult {
   CONFIGURATION_RESULT_OK,
   CONFIGURATION_RESULT_BUSY_TIMEOUT,
@@ -28,7 +27,7 @@ class SX126xCommands {
   void calibrate_image(uint32_t frequency);
   void set_frequency(uint32_t frequency);
   void standby(SX126xStandbyMode mode);
-  void receive();
+  void receive(bool long_packet = false);
   void transmit(uint32_t timeout_ms = 0);
   void sleep(bool cold = false);
   void clear_irqs(uint16_t mask = 0xFFFF);
@@ -38,6 +37,12 @@ class SX126xCommands {
   // Leaves the packet unchanged if a read fails.
   void read_packet(uint8_t modulation, std::span<uint8_t, SX126X_MAX_PACKET_SIZE> packet, uint8_t &length, float &rssi,
                    float &snr);
+#ifdef USE_SX126X_LONG_PACKET
+  uint8_t read_rx_addr_pointer();
+  void read_buffer(uint8_t offset, std::span<uint8_t> dest);
+  void write_rx_tx_payload_len(uint8_t length);
+  float read_fsk_sync_rssi();
+#endif
   // The power on the channel at this moment, in dBm, while receiving
   float read_rssi_instant();
   // True if the last mode command put the chip in receive mode

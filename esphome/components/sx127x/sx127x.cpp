@@ -19,6 +19,10 @@ static constexpr uint32_t MODE_TIMEOUT_MS = 20;
 static constexpr uint32_t RECONFIGURE_INTERVAL_ID = 0;
 static constexpr uint32_t RECONFIGURE_INTERVAL_MS = 1000;
 
+PROGMEM_STRING_TABLE(SX127xCodingRateStrings, "4/5", "4/6", "4/7", "4/8");
+PROGMEM_STRING_TABLE(SX127xShapingStrings, "NONE", "GAUSSIAN_BT_1_0", "GAUSSIAN_BT_0_5", "GAUSSIAN_BT_0_3",
+                     "CUTOFF_BR_X_1", "CUTOFF_BR_X_2");
+
 // Indexed by SX127xError
 PROGMEM_STRING_TABLE(SX127xErrorStrings, "none", "timeout", "invalid parameters", "radio not ready", "radio busy",
                      "cancelled");
@@ -140,16 +144,17 @@ const LogString *SX127x::configure_radio_() {
   this->state_ = RadioState::RADIO_STATE_NEEDS_CONFIGURATION;
   // The preamble and sync word, with a byte to spare
   const uint32_t preamble_hold_ms =
-      this->modulation_ == MOD_LORA ? 0
-                                    : (this->preamble_size_ + this->sync_value_.size() + 1) * 8000 / this->bitrate_ + 1;
-  this->applied_ = {this->frequency_,  this->payload_length_, preamble_hold_ms,
-                    this->modulation_, this->packet_mode_,    this->rx_start_};
+      this->profile_.modulation == MOD_LORA
+          ? 0
+          : (this->profile_.preamble_size + this->profile_.sync_size + 1) * 8000 / this->profile_.bitrate + 1;
+  this->applied_ = {this->profile_.frequency,  this->payload_length_,      preamble_hold_ms,
+                    this->profile_.modulation, this->profile_.packet_mode, this->profile_.rx_start};
 #ifdef USE_SX127X_LONG_PACKET
   this->applied_.payload_length_func = this->payload_length_func_;
   if (this->is_long_packet_mode_()) {
     // A packet is dropped when no byte arrives for the air time of a full FIFO
     this->applied_.idle_timeout_ms =
-        std::max<uint32_t>((8u * FIFO_SIZE * 1000u) / this->bitrate_, PACKET_IDLE_TIMEOUT_MIN_MS);
+        std::max<uint32_t>((8u * FIFO_SIZE * 1000u) / this->profile_.bitrate, PACKET_IDLE_TIMEOUT_MIN_MS);
   }
 #endif
 
@@ -167,7 +172,7 @@ const LogString *SX127x::configure_radio_() {
     return set_mode_failure();
   }
 
-  this->write_frequency_(this->frequency_);
+  this->write_frequency_(this->profile_.frequency);
 
   // enter standby mode
   if (!this->set_mode_(MOD_FSK, MODE_STDBY)) {
@@ -181,26 +186,30 @@ const LogString *SX127x::configure_radio_() {
   }
 
   // go back to sleep
-  if (!this->set_mode_(this->modulation_, MODE_SLEEP)) {
+  if (!this->set_mode_(this->profile_.modulation, MODE_SLEEP)) {
     return set_mode_failure();
   }
 
   // config pa
-  if (this->pa_pin_ == PA_PIN_BOOST) {
-    this->pa_power_ = clamp(this->pa_power_, (uint8_t) 2, (uint8_t) 17);
-    this->write_register_(REG_PA_CONFIG, (this->pa_power_ - 2) | this->pa_pin_ | PA_MAX_POWER);
+  if (this->profile_.pa_pin == PA_PIN_BOOST) {
+    this->profile_.pa_power = clamp(this->profile_.pa_power, (uint8_t) 2, (uint8_t) 17);
+    this->write_register_(REG_PA_CONFIG, (this->profile_.pa_power - 2) | this->profile_.pa_pin | PA_MAX_POWER);
   } else {
-    this->pa_power_ = clamp_at_most(this->pa_power_, (uint8_t) 14);
-    this->write_register_(REG_PA_CONFIG, (this->pa_power_ - 0) | this->pa_pin_ | PA_MAX_POWER);
+    this->profile_.pa_power = clamp_at_most(this->profile_.pa_power, (uint8_t) 14);
+    this->write_register_(REG_PA_CONFIG, (this->profile_.pa_power - 0) | this->profile_.pa_pin | PA_MAX_POWER);
   }
-  if (this->modulation_ != MOD_LORA) {
-    this->write_register_(REG_PA_RAMP, this->pa_ramp_ | this->shaping_);
+  if (this->profile_.modulation != MOD_LORA) {
+    this->write_register_(REG_PA_RAMP, this->profile_.pa_ramp | this->profile_.shaping);
   } else {
-    this->write_register_(REG_PA_RAMP, this->pa_ramp_);
+    this->write_register_(REG_PA_RAMP, this->profile_.pa_ramp);
+  }
+  if (this->profile_.lna_boost) {
+    // G1 max gain (0x20) + HF LNA boost 150% current (0x03)
+    this->write_register_(REG_LNA, 0x23);
   }
 
   // configure modem
-  if (this->modulation_ != MOD_LORA) {
+  if (this->profile_.modulation != MOD_LORA) {
     this->configure_fsk_ook_();
   } else {
     this->configure_lora_();
@@ -224,29 +233,29 @@ const LogString *SX127x::configure_radio_() {
 
 void SX127x::configure_fsk_ook_() {
   // set the channel bw
-  this->write_register_(REG_RX_BW, progmem_read_byte(&BW_FSK_OOK[this->bandwidth_]));
+  this->write_register_(REG_RX_BW, progmem_read_byte(&BW_FSK_OOK[this->profile_.bandwidth]));
 
   // set fdev
-  uint16_t fdev = clamp_at_most((this->deviation_ * 4096) / 250000, uint32_t{0x3FFF});
+  uint16_t fdev = clamp_at_most((this->profile_.deviation * 4096) / 250000, uint32_t{0x3FFF});
   this->write_register16_(REG_FDEV_MSB, fdev);
 
   // set bitrate
-  uint16_t bitrate = (FXOSC + this->bitrate_ / 2) / this->bitrate_;  // round up
+  uint16_t bitrate = (FXOSC + this->profile_.bitrate / 2) / this->profile_.bitrate;  // round up
   this->write_register16_(REG_BITRATE_MSB, bitrate);
 
   // configure rx and afc
-  this->write_register_(REG_AFC_BW, progmem_read_byte(&BW_FSK_OOK[this->afc_bandwidth_]));
-  uint8_t trigger = (this->preamble_detect_ > 0) ? TRIGGER_PREAMBLE : TRIGGER_RSSI;
+  this->write_register_(REG_AFC_BW, progmem_read_byte(&BW_FSK_OOK[this->profile_.afc_bandwidth]));
+  uint8_t trigger = (this->profile_.preamble_detect > 0) ? TRIGGER_PREAMBLE : TRIGGER_RSSI;
   this->write_register_(REG_AFC_FEI, AFC_AUTO_CLEAR_ON);
-  if (this->modulation_ == MOD_FSK) {
+  if (this->profile_.modulation == MOD_FSK) {
     this->write_register_(REG_RX_CONFIG, AFC_AUTO_ON | AGC_AUTO_ON | trigger);
   } else {
     this->write_register_(REG_RX_CONFIG, AGC_AUTO_ON | trigger);
   }
 
   // configure packet mode
-  if (this->packet_mode_) {
-    uint8_t crc_mode = (this->crc_enable_) ? CRC_ON : CRC_OFF;
+  if (this->profile_.packet_mode) {
+    uint8_t crc_mode = (this->profile_.crc_enable) ? CRC_ON : CRC_OFF;
 #ifdef USE_SX127X_LONG_PACKET
     const bool long_packet = this->is_long_packet_mode_();
 #else
@@ -278,44 +287,44 @@ void SX127x::configure_fsk_ook_() {
   this->write_register_(REG_DIO_MAPPING1, dio_mapping);
 
   // config bit synchronizer
-  uint8_t polarity = (this->preamble_polarity_ == 0xAA) ? PREAMBLE_AA : PREAMBLE_55;
-  if (!this->sync_value_.empty()) {
-    uint8_t size = this->sync_value_.size() - 1;
+  uint8_t polarity = (this->profile_.preamble_polarity == 0xAA) ? PREAMBLE_AA : PREAMBLE_55;
+  if (this->profile_.sync_size != 0) {
+    uint8_t size = this->profile_.sync_size - 1;
     this->write_register_(REG_SYNC_CONFIG, AUTO_RESTART_PLL_LOCK | polarity | SYNC_ON | size);
-    for (uint32_t i = 0; i < this->sync_value_.size(); i++) {
-      this->write_register_(REG_SYNC_VALUE1 + i, this->sync_value_[i]);
+    for (uint8_t i = 0; i < this->profile_.sync_size; i++) {
+      this->write_register_(REG_SYNC_VALUE1 + i, this->profile_.sync_value[i]);
     }
   } else {
     this->write_register_(REG_SYNC_CONFIG, AUTO_RESTART_PLL_LOCK | polarity);
   }
 
   // config preamble detector
-  if (this->preamble_detect_ > 0) {
-    uint8_t size = (this->preamble_detect_ - 1) << PREAMBLE_DETECTOR_SIZE_SHIFT;
-    uint8_t tol = this->preamble_errors_ << PREAMBLE_DETECTOR_TOL_SHIFT;
+  if (this->profile_.preamble_detect > 0) {
+    uint8_t size = (this->profile_.preamble_detect - 1) << PREAMBLE_DETECTOR_SIZE_SHIFT;
+    uint8_t tol = this->profile_.preamble_errors << PREAMBLE_DETECTOR_TOL_SHIFT;
     this->write_register_(REG_PREAMBLE_DETECT, PREAMBLE_DETECTOR_ON | size | tol);
   } else {
     this->write_register_(REG_PREAMBLE_DETECT, PREAMBLE_DETECTOR_OFF);
   }
-  this->write_register16_(REG_PREAMBLE_SIZE_MSB, this->preamble_size_);
+  this->write_register16_(REG_PREAMBLE_SIZE_MSB, this->profile_.preamble_size);
 
   // config sync generation and setup ook threshold
-  uint8_t bitsync = this->bitsync_ ? BIT_SYNC_ON : BIT_SYNC_OFF;
+  uint8_t bitsync = this->profile_.bitsync ? BIT_SYNC_ON : BIT_SYNC_OFF;
   this->write_register_(REG_OOK_PEAK, bitsync | OOK_THRESH_STEP_0_5 | OOK_THRESH_PEAK);
   this->write_register_(REG_OOK_AVG, OOK_AVG_RESERVED | OOK_THRESH_DEC_1_8);
 
   // set rx floor
-  this->write_register_(REG_OOK_FIX, 256 + int(this->rx_floor_ * 2.0f));
-  this->write_register_(REG_RSSI_THRESH, std::abs(int(this->rx_floor_ * 2.0f)));
+  this->write_register_(REG_OOK_FIX, 256 + int(this->profile_.rx_floor * 2.0f));
+  this->write_register_(REG_RSSI_THRESH, std::abs(int(this->profile_.rx_floor * 2.0f)));
 }
 
 void SX127x::configure_lora_() {
   // config modem
   uint8_t header_mode = this->payload_length_ > 0 ? IMPLICIT_HEADER : EXPLICIT_HEADER;
-  uint8_t crc_mode = (this->crc_enable_) ? RX_PAYLOAD_CRC_ON : RX_PAYLOAD_CRC_OFF;
-  uint8_t spreading_factor = this->spreading_factor_ << SPREADING_FACTOR_SHIFT;
-  this->write_register_(REG_MODEM_CONFIG1,
-                        progmem_read_byte(&BW_LORA[this->bandwidth_]) | this->coding_rate_ | header_mode);
+  uint8_t crc_mode = (this->profile_.crc_enable) ? RX_PAYLOAD_CRC_ON : RX_PAYLOAD_CRC_OFF;
+  uint8_t spreading_factor = this->profile_.spreading_factor << SPREADING_FACTOR_SHIFT;
+  this->write_register_(REG_MODEM_CONFIG1, progmem_read_byte(&BW_LORA[this->profile_.bandwidth]) |
+                                               this->profile_.coding_rate | header_mode);
   this->write_register_(REG_MODEM_CONFIG2, spreading_factor | crc_mode);
 
   // config fifo and payload length
@@ -324,18 +333,18 @@ void SX127x::configure_lora_() {
   this->write_register_(REG_PAYLOAD_LENGTH, std::max(this->payload_length_, (uint32_t) 1));
 
   // config preamble
-  if (this->preamble_size_ >= 6) {
-    this->write_register16_(REG_PREAMBLE_LEN_MSB, this->preamble_size_);
+  if (this->profile_.preamble_size >= 6) {
+    this->write_register16_(REG_PREAMBLE_LEN_MSB, this->profile_.preamble_size);
   }
 
   // optimize detection
-  float duration = 1000.0f * (1UL << this->spreading_factor_) / BW_HZ[this->bandwidth_];
+  float duration = 1000.0f * (1UL << this->profile_.spreading_factor) / BW_HZ[this->profile_.bandwidth];
   if (duration > 16) {
     this->write_register_(REG_MODEM_CONFIG3, MODEM_AGC_AUTO_ON | LOW_DATA_RATE_OPTIMIZE_ON);
   } else {
     this->write_register_(REG_MODEM_CONFIG3, MODEM_AGC_AUTO_ON);
   }
-  if (this->spreading_factor_ == 6) {
+  if (this->profile_.spreading_factor == 6) {
     this->write_register_(REG_DETECT_OPTIMIZE, 0xC5);
     this->write_register_(REG_DETECT_THRESHOLD, 0x0C);
   } else {
@@ -344,8 +353,8 @@ void SX127x::configure_lora_() {
   }
 
   // config sync word
-  if (!this->sync_value_.empty()) {
-    this->write_register_(REG_SYNC_WORD, this->sync_value_[0]);
+  if (this->profile_.sync_size != 0) {
+    this->write_register_(REG_SYNC_WORD, this->profile_.sync_value[0]);
   }
 }
 
@@ -850,7 +859,7 @@ const LogString *SX127x::image_cal_() {
       return set_mode_failure();
     }
   }
-  if (this->auto_cal_) {
+  if (this->profile_.auto_cal) {
     this->write_register_(REG_IMAGE_CAL, IMAGE_CAL_START | AUTO_IMAGE_CAL_ON | TEMP_THRESHOLD_10C);
   } else {
     this->write_register_(REG_IMAGE_CAL, IMAGE_CAL_START);
@@ -956,7 +965,7 @@ void SX127x::retune(uint32_t frequency) {
     return;
   }
   // Kept for the next configuration, which is all an unconfigured radio gets
-  this->frequency_ = frequency;
+  this->profile_.frequency = frequency;
   if (!configured) {
     return;
   }
@@ -1011,63 +1020,48 @@ void SX127x::dump_config() {
   LOG_PIN("  DIO1 Pin: ", this->dio1_pin_);
 #endif
   const char *pa_pin = "RFO";
-  if (this->pa_pin_ == PA_PIN_BOOST) {
+  if (this->profile_.pa_pin == PA_PIN_BOOST) {
     pa_pin = "BOOST";
   }
   ESP_LOGCONFIG(TAG,
                 "  Auto Cal: %s\n"
                 "  Frequency: %" PRIu32 " Hz\n"
                 "  Bandwidth: %" PRIu32 " Hz\n"
+                "  LNA Boost: %s\n"
                 "  PA Pin: %s\n"
                 "  PA Power: %" PRIu8 " dBm\n"
                 "  PA Ramp: %" PRIu16 " us",
-                TRUEFALSE(this->auto_cal_), this->frequency_, BW_HZ[this->bandwidth_], pa_pin, this->pa_power_,
-                progmem_read_uint16(&RAMP[this->pa_ramp_]));
-  if (this->modulation_ == MOD_FSK) {
+                TRUEFALSE(this->profile_.auto_cal), this->profile_.frequency, BW_HZ[this->profile_.bandwidth],
+                TRUEFALSE(this->profile_.lna_boost), pa_pin, this->profile_.pa_power,
+                progmem_read_uint16(&RAMP[this->profile_.pa_ramp]));
+  if (this->profile_.modulation == MOD_FSK) {
     ESP_LOGCONFIG(TAG,
                   "  Deviation: %" PRIu32 " Hz\n"
                   "  AFC Bandwidth: %" PRIu32 " Hz",
-                  this->deviation_, BW_HZ[this->afc_bandwidth_]);
+                  this->profile_.deviation, BW_HZ[this->profile_.afc_bandwidth]);
   }
-  if (this->modulation_ == MOD_LORA) {
-    const char *cr = "4/8";
-    if (this->coding_rate_ == CODING_RATE_4_5) {
-      cr = "4/5";
-    } else if (this->coding_rate_ == CODING_RATE_4_6) {
-      cr = "4/6";
-    } else if (this->coding_rate_ == CODING_RATE_4_7) {
-      cr = "4/7";
-    }
+  if (this->profile_.modulation == MOD_LORA) {
+    const auto *cr = SX127xCodingRateStrings::get_log_str((this->profile_.coding_rate >> 1) - 1, 3);
     ESP_LOGCONFIG(TAG,
                   "  Modulation: LORA\n"
                   "  Preamble Size: %" PRIu16 "\n"
                   "  Spreading Factor: %" PRIu8 "\n"
                   "  Coding Rate: %s\n"
                   "  CRC Enable: %s",
-                  this->preamble_size_, this->spreading_factor_, cr, TRUEFALSE(this->crc_enable_));
+                  this->profile_.preamble_size, this->profile_.spreading_factor, LOG_STR_ARG(cr),
+                  TRUEFALSE(this->profile_.crc_enable));
     if (this->payload_length_ > 0) {
       ESP_LOGCONFIG(TAG, "  Payload Length: %" PRIu32, this->payload_length_);
     }
-    if (!this->sync_value_.empty()) {
-      ESP_LOGCONFIG(TAG, "  Sync Value: 0x%02x", this->sync_value_[0]);
+    if (this->profile_.sync_size != 0) {
+      ESP_LOGCONFIG(TAG, "  Sync Value: 0x%02x", this->profile_.sync_value[0]);
     }
   } else {
-    const char *shaping = "NONE";
-    if (this->modulation_ == MOD_FSK) {
-      if (this->shaping_ == GAUSSIAN_BT_0_3) {
-        shaping = "GAUSSIAN_BT_0_3";
-      } else if (this->shaping_ == GAUSSIAN_BT_0_5) {
-        shaping = "GAUSSIAN_BT_0_5";
-      } else if (this->shaping_ == GAUSSIAN_BT_1_0) {
-        shaping = "GAUSSIAN_BT_1_0";
-      }
-    } else {
-      if (this->shaping_ == CUTOFF_BR_X_2) {
-        shaping = "CUTOFF_BR_X_2";
-      } else if (this->shaping_ == CUTOFF_BR_X_1) {
-        shaping = "CUTOFF_BR_X_1";
-      }
+    uint8_t shaping_idx = this->profile_.shaping >> 5;
+    if (this->profile_.modulation != MOD_FSK && shaping_idx > 0) {
+      shaping_idx = shaping_idx <= 2 ? shaping_idx + 3 : 0;
     }
+    const auto *shaping = SX127xShapingStrings::get_log_str(shaping_idx, 0);
     ESP_LOGCONFIG(TAG,
                   "  Shaping: %s\n"
                   "  Modulation: %s\n"
@@ -1076,11 +1070,12 @@ void SX127x::dump_config() {
                   "  Rx Start: %s\n"
                   "  Rx Floor: %.1f dBm\n"
                   "  Packet Mode: %s",
-                  shaping, this->modulation_ == MOD_FSK ? LOG_STR_LITERAL("FSK") : LOG_STR_LITERAL("OOK"),
-                  this->bitrate_, TRUEFALSE(this->bitsync_), TRUEFALSE(this->rx_start_), this->rx_floor_,
-                  TRUEFALSE(this->packet_mode_));
-    if (this->packet_mode_) {
-      ESP_LOGCONFIG(TAG, "  CRC Enable: %s", TRUEFALSE(this->crc_enable_));
+                  LOG_STR_ARG(shaping),
+                  this->profile_.modulation == MOD_FSK ? LOG_STR_LITERAL("FSK") : LOG_STR_LITERAL("OOK"),
+                  this->profile_.bitrate, TRUEFALSE(this->profile_.bitsync), TRUEFALSE(this->profile_.rx_start),
+                  this->profile_.rx_floor, TRUEFALSE(this->profile_.packet_mode));
+    if (this->profile_.packet_mode) {
+      ESP_LOGCONFIG(TAG, "  CRC Enable: %s", TRUEFALSE(this->profile_.crc_enable));
     }
 #ifdef USE_SX127X_LONG_PACKET
     if (this->payload_length_func_) {
@@ -1090,18 +1085,19 @@ void SX127x::dump_config() {
     if (this->payload_length_ > 0) {
       ESP_LOGCONFIG(TAG, "  Payload Length: %" PRIu32, this->payload_length_);
     }
-    if (!this->sync_value_.empty()) {
+    if (this->profile_.sync_size != 0) {
       char hex_buf[17];  // 8 bytes max = 16 hex chars + null
       ESP_LOGCONFIG(TAG, "  Sync Value: 0x%s",
-                    format_hex_to(hex_buf, this->sync_value_.data(), this->sync_value_.size()));
+                    format_hex_to(hex_buf, this->profile_.sync_value.data(), this->profile_.sync_size));
     }
-    if (this->preamble_size_ > 0 || this->preamble_detect_ > 0) {
+    if (this->profile_.preamble_size > 0 || this->profile_.preamble_detect > 0) {
       ESP_LOGCONFIG(TAG,
                     "  Preamble Polarity: 0x%X\n"
                     "  Preamble Size: %" PRIu16 "\n"
                     "  Preamble Detect: %" PRIu8 "\n"
                     "  Preamble Errors: %" PRIu8,
-                    this->preamble_polarity_, this->preamble_size_, this->preamble_detect_, this->preamble_errors_);
+                    this->profile_.preamble_polarity, this->profile_.preamble_size, this->profile_.preamble_detect,
+                    this->profile_.preamble_errors);
     }
   }
 }

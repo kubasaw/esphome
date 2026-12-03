@@ -1,5 +1,6 @@
 #include "sx126x_radio.h"
 #include "esphome/core/log.h"
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -23,6 +24,9 @@ RadioEffects SX126xRadio::configure(const RadioProfile &requested, std::span<cha
   this->busy_ = true;
   this->rx_retry_pending_ = false;
   this->pending_irq_ = 0;
+#ifdef USE_SX126X_LONG_PACKET
+  this->reset_long_packet_state_();
+#endif
   RadioEffects effects;
   effects.report = true;
   effects.warning = this->apply_configuration_(requested, version);
@@ -62,9 +66,9 @@ RadioEffects SX126xRadio::retune(uint32_t frequency) {
   this->commands_.clear_irqs(IRQ_HEADER_VALID | IRQ_SYNCWORD_VALID);
   this->commands_.set_frequency(frequency);
   // A radio that sleeps keeps a received packet in standby, held, so that reading it puts the radio back to sleep
-  const bool hold = !this->applied_.rx_start && this->packet_waiting_();
+  const bool hold = !this->applied_.rx_start && !this->applied_.is_long_packet() && this->packet_waiting_();
   if (this->applied_.rx_start) {
-    this->commands_.receive();
+    this->commands_.receive(this->applied_.is_long_packet());
   } else if (!hold) {
     // A CRC error or timeout left flagged would keep DIO1 high, and reading it would wake the radio
     this->commands_.clear_irqs();
@@ -92,7 +96,10 @@ RadioEffects SX126xRadio::change_mode(ModeCommand command, uint8_t arg) {
   this->bus().begin();
   switch (command) {
     case ModeCommand::MODE_COMMAND_RX:
-      this->commands_.receive();
+#ifdef USE_SX126X_LONG_PACKET
+      this->reset_long_packet_state_();
+#endif
+      this->commands_.receive(this->applied_.is_long_packet());
       break;
     case ModeCommand::MODE_COMMAND_TX:
       this->commands_.transmit();
@@ -220,7 +227,7 @@ bool SX126xRadio::restore_() {
     this->commands_.set_packet_length(this->applied_, this->max_packet_size());
   }
   if (this->applied_.rx_start) {
-    this->commands_.receive();
+    this->commands_.receive(this->applied_.is_long_packet());
   } else {
     this->commands_.sleep();
   }
@@ -228,6 +235,11 @@ bool SX126xRadio::restore_() {
 }
 
 bool SX126xRadio::is_receiving() {
+#ifdef USE_SX126X_LONG_PACKET
+  if (this->long_rx_active_) {
+    return true;
+  }
+#endif
   if (this->state_ == RadioState::RADIO_STATE_HOLDING_RX) {
     return true;
   }
@@ -275,7 +287,7 @@ float SX126xRadio::read_rssi_instant(uint32_t now) {
   return this->bus().ok() ? rssi : NAN;
 }
 
-RadioEffects SX126xRadio::poll(uint32_t now, std::span<uint8_t, SX126X_MAX_PACKET_SIZE> packet) {
+RadioEffects SX126xRadio::poll(uint32_t now, std::span<uint8_t> packet) {
   if (this->busy_) {
     return {};
   }
@@ -287,6 +299,11 @@ RadioEffects SX126xRadio::poll(uint32_t now, std::span<uint8_t, SX126X_MAX_PACKE
     effects.sleep_loop = true;  // Polling cannot recover the radio; configure() can.
     return effects;
   }
+#ifdef USE_SX126X_LONG_PACKET
+  if (this->applied_.is_long_packet()) {
+    return this->poll_long_packet_(now, packet);
+  }
+#endif
   if (this->rx_retry_pending_ && now - this->rx_retry_started_ms_ < RECEIVE_RETRY_INTERVAL_MS) {
     return effects;
   }
@@ -298,7 +315,118 @@ RadioEffects SX126xRadio::poll(uint32_t now, std::span<uint8_t, SX126X_MAX_PACKE
   return this->receive_(holding, now, packet);
 }
 
-RadioEffects SX126xRadio::receive_(bool holding, uint32_t now, std::span<uint8_t, SX126X_MAX_PACKET_SIZE> packet) {
+#ifdef USE_SX126X_LONG_PACKET
+void SX126xRadio::reset_long_packet_state_() {
+  this->long_rx_active_ = false;
+  this->long_rx_received_ = 0;
+  this->long_rx_expected_ = 0;
+  this->long_rx_read_offset_ = 0;
+}
+
+bool SX126xRadio::restart_long_packet_rx_() {
+  this->reset_long_packet_state_();
+  this->commands_.standby(STDBY_XOSC);
+  if (this->applied_.rx_start) {
+    this->commands_.receive(true);
+  } else {
+    this->commands_.sleep();
+  }
+  return this->bus().ok();
+}
+
+RadioEffects SX126xRadio::poll_long_packet_(uint32_t now, std::span<uint8_t> packet) {
+  RadioEffects effects;
+  if (!this->long_rx_active_) {
+    if (!this->dio1_pin_->digital_read()) {
+      effects.sleep_loop = this->dio1_pin_->is_internal();
+      return effects;
+    }
+    this->busy_ = true;
+    this->bus().begin();
+    this->long_rx_rssi_ = this->commands_.read_fsk_sync_rssi();
+    if (!this->bus().ok()) {
+      this->commit_(RadioState::RADIO_STATE_NEEDS_CONFIGURATION);
+      return comm_report(false);
+    }
+    this->long_rx_active_ = true;
+    this->long_rx_received_ = 0;
+    this->long_rx_read_offset_ = 0;
+    this->long_rx_expected_ = this->applied_.payload_length_func != nullptr ? 0 : this->applied_.payload_length;
+    this->long_rx_last_byte_ms_ = now;
+    this->busy_ = false;
+  }
+
+  this->busy_ = true;
+  this->bus().begin();
+  const uint8_t ptr = this->commands_.read_rx_addr_pointer();
+  const uint8_t available = static_cast<uint8_t>(ptr - this->long_rx_read_offset_);
+  const size_t limit = this->long_rx_expected_ > 0 ? this->long_rx_expected_ : packet.size();
+  const size_t remaining = limit > this->long_rx_received_ ? limit - this->long_rx_received_ : 0;
+  const size_t to_read = std::min<size_t>(available, remaining);
+  if (to_read > 0) {
+    this->commands_.read_buffer(this->long_rx_read_offset_, packet.subspan(this->long_rx_received_, to_read));
+    this->long_rx_received_ += static_cast<uint16_t>(to_read);
+    this->long_rx_read_offset_ += static_cast<uint8_t>(to_read);
+    // Keep the fixed payload length just behind the read offset so the 256-byte ring never overwrites unread data
+    this->commands_.write_rx_tx_payload_len(static_cast<uint8_t>(this->long_rx_read_offset_ - 1));
+    this->long_rx_last_byte_ms_ = now;
+  }
+  if (!this->bus().ok()) {
+    this->reset_long_packet_state_();
+    this->commit_(RadioState::RADIO_STATE_NEEDS_CONFIGURATION);
+    return comm_report(false);
+  }
+
+  if (to_read == 0 && now - this->long_rx_last_byte_ms_ > this->applied_.idle_timeout_ms) {
+    const bool ok = this->restart_long_packet_rx_();
+    this->commit_(ok ? RadioState::RADIO_STATE_IDLE : RadioState::RADIO_STATE_NEEDS_CONFIGURATION);
+    effects = comm_report(ok);
+    effects.sleep_loop = ok && this->dio1_pin_->is_internal();
+    return effects;
+  }
+
+  if (this->long_rx_expected_ == 0 && this->applied_.payload_length_func != nullptr && this->long_rx_received_ > 0) {
+    const int32_t expected = this->applied_.payload_length_func(ByteView(packet.data(), this->long_rx_received_));
+    if (expected < 0 || static_cast<size_t>(expected) > packet.size()) {
+      const bool ok = this->restart_long_packet_rx_();
+      this->commit_(ok ? RadioState::RADIO_STATE_IDLE : RadioState::RADIO_STATE_NEEDS_CONFIGURATION);
+      effects = comm_report(ok);
+      effects.sleep_loop = ok && this->dio1_pin_->is_internal();
+      return effects;
+    }
+    if (expected > 0) {
+      this->long_rx_expected_ = static_cast<uint16_t>(expected);
+    }
+  }
+
+  if (this->long_rx_expected_ == 0 && this->long_rx_received_ >= packet.size()) {
+    const bool ok = this->restart_long_packet_rx_();
+    this->commit_(ok ? RadioState::RADIO_STATE_IDLE : RadioState::RADIO_STATE_NEEDS_CONFIGURATION);
+    effects = comm_report(ok);
+    effects.sleep_loop = ok && this->dio1_pin_->is_internal();
+    return effects;
+  }
+
+  if (this->long_rx_expected_ > 0 && this->long_rx_received_ >= this->long_rx_expected_) {
+    const uint16_t length = this->long_rx_expected_;
+    const float rssi = this->long_rx_rssi_;
+    const bool ok = this->restart_long_packet_rx_();
+    this->commit_(ok ? RadioState::RADIO_STATE_IDLE : RadioState::RADIO_STATE_NEEDS_CONFIGURATION);
+    effects = comm_report(ok);
+    effects.received = true;
+    effects.packet_length = length;
+    effects.rssi = rssi;
+    effects.snr = NAN;
+    effects.sleep_loop = ok && this->dio1_pin_->is_internal();
+    return effects;
+  }
+
+  this->busy_ = false;
+  return effects;
+}
+#endif
+
+RadioEffects SX126xRadio::receive_(bool holding, uint32_t now, std::span<uint8_t> packet) {
   this->busy_ = true;
   this->bus().begin();
   // A packet whose read failed has had its flags cleared, so they are kept until it is read.
@@ -312,7 +440,7 @@ RadioEffects SX126xRadio::receive_(bool holding, uint32_t now, std::span<uint8_t
   float rssi = 0, snr = 0;
   uint8_t length = 0;
   if (received) {
-    this->commands_.read_packet(this->applied_.modulation, packet, length, rssi, snr);
+    this->commands_.read_packet(this->applied_.modulation, packet.first<SX126X_MAX_PACKET_SIZE>(), length, rssi, snr);
   }
   const bool read = this->bus().ok();
   this->pending_irq_ = read ? 0 : status;
