@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from esphome.components.sx127x import CONFIG_SCHEMA, validate_packet_data
+from esphome.components.sx127x import FSK_SCHEMA, LORA_SCHEMA, validate_packet_data
 import esphome.config_validation as cv
 
 
@@ -44,10 +44,17 @@ def test_packet_data_length_limit() -> None:
 
 
 def test_payload_length_limit() -> None:
-    """payload_length allows up to 1024; LoRa's 255 limit is in validate_config()."""
-    validator = next(
-        v for k, v in CONFIG_SCHEMA.schema.items() if str(k) == "payload_length"
+    """FSK payload_length allows up to 1024; LoRa payload_length is capped at 255."""
+    fsk_validator = next(
+        v for k, v in FSK_SCHEMA.schema.items() if str(k) == "payload_length"
     )
-    assert validator(1024) == 1024
+    assert fsk_validator(1024) == 1024
     with pytest.raises(cv.Invalid):
-        validator(1025)
+        fsk_validator(1025)
+
+    lora_validator = next(
+        v for k, v in LORA_SCHEMA.schema.items() if str(k) == "payload_length"
+    )
+    assert lora_validator(255) == 255
+    with pytest.raises(cv.Invalid):
+        lora_validator(256)

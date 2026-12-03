@@ -46,6 +46,7 @@ CONF_SX127X_ID = "sx127x_id"
 
 CONF_AFC_BANDWIDTH = "afc_bandwidth"
 CONF_AUTO_CAL = "auto_cal"
+CONF_LNA_BOOST = "lna_boost"
 CONF_PREAMBLE_ERRORS = "preamble_errors"
 CONF_PREAMBLE_POLARITY = "preamble_polarity"
 
@@ -58,7 +59,7 @@ SX127xPaConfig = sx127x_ns.enum("SX127xPaConfig")
 SX127xPaRamp = sx127x_ns.enum("SX127xPaRamp")
 SX127xModemCfg1 = sx127x_ns.enum("SX127xModemCfg1")
 
-BW = {
+FSK_OOK_BW = {
     "2_6kHz": SX127xBw.SX127X_BW_2_6,
     "3_1kHz": SX127xBw.SX127X_BW_3_1,
     "3_9kHz": SX127xBw.SX127X_BW_3_9,
@@ -80,8 +81,22 @@ BW = {
     "166_7kHz": SX127xBw.SX127X_BW_166_7,
     "200_0kHz": SX127xBw.SX127X_BW_200_0,
     "250_0kHz": SX127xBw.SX127X_BW_250_0,
+}
+
+LORA_BW = {
+    "7_8kHz": SX127xBw.SX127X_BW_7_8,
+    "10_4kHz": SX127xBw.SX127X_BW_10_4,
+    "15_6kHz": SX127xBw.SX127X_BW_15_6,
+    "20_8kHz": SX127xBw.SX127X_BW_20_8,
+    "31_3kHz": SX127xBw.SX127X_BW_31_3,
+    "41_7kHz": SX127xBw.SX127X_BW_41_7,
+    "62_5kHz": SX127xBw.SX127X_BW_62_5,
+    "125_0kHz": SX127xBw.SX127X_BW_125_0,
+    "250_0kHz": SX127xBw.SX127X_BW_250_0,
     "500_0kHz": SX127xBw.SX127X_BW_500_0,
 }
+
+BW = {**FSK_OOK_BW, **LORA_BW}
 
 CODING_RATE = {
     "CR_4_5": SX127xModemCfg1.CODING_RATE_4_5,
@@ -131,7 +146,7 @@ validate_packet_data = radio_common.validate_packet_data(MAX_PACKET_SIZE)
 
 def is_long_packet(config: ConfigType) -> bool:
     """Whether config uses long packet RX (payload_length above FIFO_SIZE or lambda)."""
-    if config[CONF_MODULATION] == "LORA" or not config.get(CONF_PACKET_MODE):
+    if config.get(CONF_MODULATION) == "LORA" or not config.get(CONF_PACKET_MODE):
         return False
     return is_long_packet_length(config[CONF_PAYLOAD_LENGTH], FIFO_SIZE)
 
@@ -141,126 +156,150 @@ def long_packet_size(config: ConfigType) -> int:
     return long_packet_buffer_size(config[CONF_PAYLOAD_LENGTH], MAX_LONG_PACKET_LENGTH)
 
 
-def validate_config(config: ConfigType) -> ConfigType:
-    payload_length_is_lambda = cg.is_template(config[CONF_PAYLOAD_LENGTH])
-    if config[CONF_MODULATION] == "LORA":
-        bws = [
-            "7_8kHz",
-            "10_4kHz",
-            "15_6kHz",
-            "20_8kHz",
-            "31_3kHz",
-            "41_7kHz",
-            "62_5kHz",
-            "125_0kHz",
-            "250_0kHz",
-            "500_0kHz",
-        ]
-        if config[CONF_BANDWIDTH] not in bws:
-            raise cv.Invalid(f"{config[CONF_BANDWIDTH]} is not available with LORA")
-        if CONF_DIO0_PIN not in config:
-            raise cv.Invalid("Cannot use LoRa without dio0_pin")
-        if config[CONF_PREAMBLE_SIZE] < 6:
-            raise cv.Invalid("Minimum 'preamble_size' is 6 with LORA")
-        if payload_length_is_lambda:
-            raise cv.Invalid("payload_length as a lambda is not available with LORA")
-        if config[CONF_SPREADING_FACTOR] == 6 and config[CONF_PAYLOAD_LENGTH] == 0:
-            raise cv.Invalid("Payload length must be set when spreading factor is 6")
-        if config[CONF_PAYLOAD_LENGTH] > MAX_PACKET_SIZE:
-            raise cv.Invalid(f"Payload length must be <= {MAX_PACKET_SIZE} with LORA")
-        if CONF_DIO1_PIN in config:
-            raise cv.Invalid("dio1_pin is not available with LORA")
-    else:
-        if config[CONF_BANDWIDTH] == "500_0kHz":
-            raise cv.Invalid(f"{config[CONF_BANDWIDTH]} is only available with LORA")
-        if config.get(CONF_AFC_BANDWIDTH) == "500_0kHz":
-            raise cv.Invalid(
-                "500_0kHz is only available with LORA", path=[CONF_AFC_BANDWIDTH]
-            )
-        if CONF_BITSYNC not in config:
-            raise cv.Invalid("Config 'bitsync' required with FSK/OOK")
-        if CONF_PACKET_MODE not in config:
-            raise cv.Invalid("Config 'packet_mode' required with FSK/OOK")
-        long_packet = is_long_packet(config)
-        if config[CONF_PACKET_MODE] and not long_packet and CONF_DIO0_PIN not in config:
-            raise cv.Invalid("Config 'dio0_pin' required in packet mode")
-        if not config[CONF_PACKET_MODE] and (
-            payload_length_is_lambda or config[CONF_PAYLOAD_LENGTH] > FIFO_SIZE
-        ):
-            raise cv.Invalid(
-                f"packet_mode is required when payload_length > {FIFO_SIZE} or is a lambda"
-            )
-        if long_packet and CONF_DIO1_PIN not in config:
-            raise cv.Invalid(
-                f"dio1_pin is required when payload_length > {FIFO_SIZE} or is a lambda"
-            )
-        if long_packet and config[CONF_CRC_ENABLE]:
-            raise cv.Invalid(
-                f"crc_enable is not available with payload_length > {FIFO_SIZE}"
-                " or a lambda"
-            )
-        if not long_packet and CONF_DIO1_PIN in config:
-            raise cv.Invalid(
-                "dio1_pin is only used in packet mode with payload_length >"
-                f" {FIFO_SIZE} or a lambda"
-            )
-    if CONF_AFC_BANDWIDTH in config and config[CONF_MODULATION] != "FSK":
-        raise cv.Invalid(
-            "Config 'afc_bandwidth' only available with FSK", path=[CONF_AFC_BANDWIDTH]
-        )
+HF_BAND_MIN_HZ = 525_000_000
+
+
+def _validate_common(config: ConfigType) -> ConfigType:
     if config[CONF_PA_PIN] == "RFO" and config[CONF_PA_POWER] > 15:
-        raise cv.Invalid("PA power must be <= 15 dbm when using the RFO pin")
+        raise cv.Invalid(
+            "PA power must be <= 15 dbm when using the RFO pin",
+            path=[CONF_PA_POWER],
+        )
     if config[CONF_PA_PIN] == "BOOST" and config[CONF_PA_POWER] < 2:
-        raise cv.Invalid("PA power must be >= 2 dbm when using the BOOST pin")
+        raise cv.Invalid(
+            "PA power must be >= 2 dbm when using the BOOST pin",
+            path=[CONF_PA_POWER],
+        )
+    if config[CONF_LNA_BOOST] and config[CONF_FREQUENCY] < HF_BAND_MIN_HZ:
+        raise cv.Invalid(
+            "lna_boost is only available for HF band frequencies (>= 525 MHz)",
+            path=[CONF_LNA_BOOST],
+        )
+    return config
+
+
+def _validate_lora(config: ConfigType) -> ConfigType:
+    if config[CONF_SPREADING_FACTOR] == 6 and config[CONF_PAYLOAD_LENGTH] == 0:
+        raise cv.Invalid(
+            "Payload length must be set when spreading factor is 6",
+            path=[CONF_PAYLOAD_LENGTH],
+        )
+    return config
+
+
+def _validate_fsk_ook(config: ConfigType) -> ConfigType:
+    payload_length = config[CONF_PAYLOAD_LENGTH]
+    payload_length_is_lambda = cg.is_template(payload_length)
+    long_packet = is_long_packet(config)
+    if config[CONF_PACKET_MODE] and not long_packet and CONF_DIO0_PIN not in config:
+        raise cv.Invalid(
+            "Config 'dio0_pin' required in packet mode",
+            path=[CONF_DIO0_PIN],
+        )
+    if not config[CONF_PACKET_MODE] and (
+        payload_length_is_lambda or payload_length > FIFO_SIZE
+    ):
+        raise cv.Invalid(
+            f"packet_mode is required when payload_length > {FIFO_SIZE} or is a lambda",
+            path=[CONF_PACKET_MODE],
+        )
+    if long_packet and CONF_DIO1_PIN not in config:
+        raise cv.Invalid(
+            f"dio1_pin is required when payload_length > {FIFO_SIZE} or is a lambda",
+            path=[CONF_DIO1_PIN],
+        )
+    if long_packet and config[CONF_CRC_ENABLE]:
+        raise cv.Invalid(
+            f"crc_enable is not available with payload_length > {FIFO_SIZE}"
+            " or a lambda",
+            path=[CONF_CRC_ENABLE],
+        )
+    if not long_packet and CONF_DIO1_PIN in config:
+        raise cv.Invalid(
+            "dio1_pin is only used in packet mode with payload_length >"
+            f" {FIFO_SIZE} or a lambda",
+            path=[CONF_DIO1_PIN],
+        )
     return config
 
 
 validate_frequency = cv.All(cv.frequency, cv.int_range(min=int(137e6), max=int(1020e6)))
 
 
-CONFIG_SCHEMA = (
+BASE_SCHEMA = (
     cv.Schema(
         {
             cv.GenerateID(): cv.declare_id(SX127x),
-            cv.Optional(CONF_AFC_BANDWIDTH): cv.enum(BW),
             cv.Optional(CONF_AUTO_CAL, default=True): cv.boolean,
-            cv.Optional(CONF_BANDWIDTH, default="125_0kHz"): cv.enum(BW),
-            cv.Optional(CONF_BITRATE, default=4800): cv.int_range(min=500, max=300000),
-            cv.Optional(CONF_BITSYNC): cv.boolean,
-            cv.Optional(CONF_CODING_RATE, default="CR_4_5"): cv.enum(CODING_RATE),
             cv.Optional(CONF_CRC_ENABLE, default=False): cv.boolean,
-            cv.Optional(CONF_DEVIATION, default="5kHz"): cv.All(
-                cv.frequency, cv.int_range(min=0, max=100000)
-            ),
-            cv.Optional(CONF_DIO0_PIN): pins.internal_gpio_input_pin_schema,
-            cv.Optional(CONF_DIO1_PIN): pins.internal_gpio_input_pin_schema,
             cv.Required(CONF_FREQUENCY): validate_frequency,
-            cv.Required(CONF_MODULATION): cv.enum(MOD),
+            cv.Optional(CONF_LNA_BOOST, default=False): cv.boolean,
             cv.Optional(CONF_ON_PACKET): automation.validate_automation(single=True),
             cv.Optional(CONF_PA_PIN, default="BOOST"): cv.enum(PA_PIN),
             cv.Optional(CONF_PA_POWER, default=17): cv.int_range(min=0, max=17),
             cv.Optional(CONF_PA_RAMP, default="40us"): cv.enum(RAMP),
-            cv.Optional(CONF_PACKET_MODE): cv.boolean,
-            cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.templatable(
-                cv.int_range(min=0, max=MAX_LONG_PACKET_LENGTH)
-            ),
-            cv.Optional(CONF_PREAMBLE_DETECT, default=0): cv.int_range(min=0, max=3),
-            cv.Optional(CONF_PREAMBLE_ERRORS, default=0): cv.int_range(min=0, max=31),
-            cv.Optional(CONF_PREAMBLE_POLARITY, default=0xAA): cv.All(
-                cv.hex_int, cv.one_of(0xAA, 0x55)
-            ),
-            cv.Optional(CONF_PREAMBLE_SIZE, default=0): cv.uint16_t,
             cv.Required(CONF_RST_PIN): pins.internal_gpio_output_pin_schema,
-            cv.Optional(CONF_RX_FLOOR, default=-94): cv.float_range(min=-128, max=-1),
             cv.Optional(CONF_RX_START, default=True): cv.boolean,
-            cv.Optional(CONF_SHAPING, default="NONE"): cv.enum(SHAPING),
-            cv.Optional(CONF_SPREADING_FACTOR, default=7): cv.int_range(min=6, max=12),
             cv.Optional(CONF_SYNC_VALUE, default=[]): cv.ensure_list(cv.hex_uint8_t),
         },
     )
     .extend(cv.COMPONENT_SCHEMA)
     .extend(spi.spi_device_schema(True, 8e6, "mode0"))
-    .add_extra(validate_config)
+    .add_extra(_validate_common)
+)
+
+LORA_SCHEMA = BASE_SCHEMA.extend(
+    {
+        cv.Optional(CONF_BANDWIDTH, default="125_0kHz"): cv.enum(LORA_BW),
+        cv.Optional(CONF_CODING_RATE, default="CR_4_5"): cv.enum(CODING_RATE),
+        cv.Required(CONF_DIO0_PIN): pins.internal_gpio_input_pin_schema,
+        cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.int_range(
+            min=0, max=MAX_PACKET_SIZE
+        ),
+        cv.Optional(CONF_PREAMBLE_SIZE, default=8): cv.int_range(min=6, max=65535),
+        cv.Optional(CONF_SPREADING_FACTOR, default=7): cv.int_range(min=6, max=12),
+    }
+).add_extra(_validate_lora)
+
+OOK_SCHEMA = BASE_SCHEMA.extend(
+    {
+        cv.Optional(CONF_BANDWIDTH, default="125_0kHz"): cv.enum(FSK_OOK_BW),
+        cv.Optional(CONF_BITRATE, default=4800): cv.int_range(min=500, max=300000),
+        cv.Required(CONF_BITSYNC): cv.boolean,
+        cv.Optional(CONF_DIO0_PIN): pins.internal_gpio_input_pin_schema,
+        cv.Optional(CONF_DIO1_PIN): pins.internal_gpio_input_pin_schema,
+        cv.Required(CONF_PACKET_MODE): cv.boolean,
+        cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.templatable(
+            cv.int_range(min=0, max=MAX_LONG_PACKET_LENGTH)
+        ),
+        cv.Optional(CONF_PREAMBLE_DETECT, default=0): cv.int_range(min=0, max=3),
+        cv.Optional(CONF_PREAMBLE_ERRORS, default=0): cv.int_range(min=0, max=31),
+        cv.Optional(CONF_PREAMBLE_POLARITY, default=0xAA): cv.All(
+            cv.hex_int, cv.one_of(0xAA, 0x55)
+        ),
+        cv.Optional(CONF_PREAMBLE_SIZE, default=0): cv.uint16_t,
+        cv.Optional(CONF_RX_FLOOR, default=-94): cv.float_range(min=-128, max=-1),
+        cv.Optional(CONF_SHAPING, default="NONE"): cv.enum(SHAPING),
+    }
+).add_extra(_validate_fsk_ook)
+
+FSK_SCHEMA = OOK_SCHEMA.extend(
+    {
+        cv.Optional(CONF_AFC_BANDWIDTH): cv.enum(FSK_OOK_BW),
+        cv.Optional(CONF_DEVIATION, default="5kHz"): cv.All(
+            cv.frequency, cv.int_range(min=0, max=100000)
+        ),
+    }
+)
+
+CONFIG_SCHEMA = cv.typed_schema(
+    {
+        "LORA": LORA_SCHEMA,
+        "FSK": FSK_SCHEMA,
+        "OOK": OOK_SCHEMA,
+    },
+    key=CONF_MODULATION,
+    upper=True,
 )
 
 
@@ -281,38 +320,42 @@ async def to_code(config: ConfigType) -> None:
     await cg.add_pin(var.set_rst_pin, config[CONF_RST_PIN])
     cg.add(var.set_auto_cal(config[CONF_AUTO_CAL]))
     cg.add(var.set_bandwidth(config[CONF_BANDWIDTH]))
-    cg.add_optional(var.set_afc_bandwidth, config.get(CONF_AFC_BANDWIDTH))
     cg.add(var.set_frequency(config[CONF_FREQUENCY]))
-    cg.add(var.set_deviation(config[CONF_DEVIATION]))
-    cg.add(var.set_modulation(config[CONF_MODULATION]))
-    if config[CONF_MODULATION] != "LORA":
-        cg.add(var.set_bitrate(config[CONF_BITRATE]))
-        cg.add(var.set_bitsync(config[CONF_BITSYNC]))
-        cg.add(var.set_packet_mode(config[CONF_PACKET_MODE]))
+    cg.add(var.set_lna_boost(config[CONF_LNA_BOOST]))
+    cg.add(var.set_modulation(MOD[config[CONF_MODULATION]]))
     cg.add(var.set_pa_pin(config[CONF_PA_PIN]))
     cg.add(var.set_pa_ramp(config[CONF_PA_RAMP]))
     cg.add(var.set_pa_power(config[CONF_PA_POWER]))
-    cg.add(var.set_shaping(config[CONF_SHAPING]))
     cg.add(var.set_crc_enable(config[CONF_CRC_ENABLE]))
-    if is_long_packet(config):
-        add_long_packet_defines(
-            DOMAIN,
-            "SX127X",
-            is_long_packet,
-            CONF_PAYLOAD_LENGTH,
-            min_buffer_size=MAX_PACKET_SIZE,
-            max_length=MAX_LONG_PACKET_LENGTH,
-        )
-    await setup_payload_length(var, config[CONF_PAYLOAD_LENGTH])
-    cg.add(var.set_preamble_detect(config[CONF_PREAMBLE_DETECT]))
     cg.add(var.set_preamble_size(config[CONF_PREAMBLE_SIZE]))
-    cg.add(var.set_preamble_polarity(config[CONF_PREAMBLE_POLARITY]))
-    cg.add(var.set_preamble_errors(config[CONF_PREAMBLE_ERRORS]))
-    cg.add(var.set_coding_rate(config[CONF_CODING_RATE]))
-    cg.add(var.set_spreading_factor(config[CONF_SPREADING_FACTOR]))
     cg.add(var.set_sync_value(config[CONF_SYNC_VALUE]))
-    cg.add(var.set_rx_floor(config[CONF_RX_FLOOR]))
     cg.add(var.set_rx_start(config[CONF_RX_START]))
+    if config[CONF_MODULATION] == "LORA":
+        cg.add(var.set_coding_rate(config[CONF_CODING_RATE]))
+        cg.add(var.set_spreading_factor(config[CONF_SPREADING_FACTOR]))
+        cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
+    else:
+        cg.add(var.set_bitrate(config[CONF_BITRATE]))
+        cg.add(var.set_bitsync(config[CONF_BITSYNC]))
+        cg.add(var.set_packet_mode(config[CONF_PACKET_MODE]))
+        cg.add(var.set_shaping(config[CONF_SHAPING]))
+        cg.add(var.set_preamble_detect(config[CONF_PREAMBLE_DETECT]))
+        cg.add(var.set_preamble_polarity(config[CONF_PREAMBLE_POLARITY]))
+        cg.add(var.set_preamble_errors(config[CONF_PREAMBLE_ERRORS]))
+        cg.add(var.set_rx_floor(config[CONF_RX_FLOOR]))
+        if config[CONF_MODULATION] == "FSK":
+            cg.add_optional(var.set_afc_bandwidth, config.get(CONF_AFC_BANDWIDTH))
+            cg.add(var.set_deviation(config[CONF_DEVIATION]))
+        if is_long_packet(config):
+            add_long_packet_defines(
+                DOMAIN,
+                "SX127X",
+                is_long_packet,
+                CONF_PAYLOAD_LENGTH,
+                min_buffer_size=MAX_PACKET_SIZE,
+                max_length=MAX_LONG_PACKET_LENGTH,
+            )
+        await setup_payload_length(var, config[CONF_PAYLOAD_LENGTH])
 
 
 SEND_PACKET_ACTION_SCHEMA = radio_common.register_radio_actions(

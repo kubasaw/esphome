@@ -108,6 +108,7 @@ class SX127x final : public Component,
   void set_dio1_pin(GPIOPin *dio1_pin) { this->dio1_pin_ = dio1_pin; }
 #endif
   void set_frequency(uint32_t frequency) { this->frequency_ = frequency; }
+  void set_lna_boost(bool lna_boost) { this->lna_boost_ = lna_boost; }
   // Ignored unless the radio is idle
   void set_mode_rx();
   void set_mode_tx();
@@ -269,6 +270,7 @@ class SX127x final : public Component,
   bool auto_cal_{false};
   bool bitsync_{false};
   bool crc_enable_{false};
+  bool lna_boost_{false};
   bool packet_mode_{false};
   bool rx_start_{false};
   bool reconfigure_pending_{false};

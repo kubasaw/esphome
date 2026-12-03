@@ -198,6 +198,10 @@ const LogString *SX127x::configure_radio_() {
   } else {
     this->write_register_(REG_PA_RAMP, this->pa_ramp_);
   }
+  if (this->lna_boost_) {
+    // G1 max gain (0x20) + HF LNA boost 150% current (0x03)
+    this->write_register_(REG_LNA, 0x23);
+  }
 
   // configure modem
   if (this->modulation_ != MOD_LORA) {
@@ -1018,11 +1022,12 @@ void SX127x::dump_config() {
                 "  Auto Cal: %s\n"
                 "  Frequency: %" PRIu32 " Hz\n"
                 "  Bandwidth: %" PRIu32 " Hz\n"
+                "  LNA Boost: %s\n"
                 "  PA Pin: %s\n"
                 "  PA Power: %" PRIu8 " dBm\n"
                 "  PA Ramp: %" PRIu16 " us",
-                TRUEFALSE(this->auto_cal_), this->frequency_, BW_HZ[this->bandwidth_], pa_pin, this->pa_power_,
-                progmem_read_uint16(&RAMP[this->pa_ramp_]));
+                TRUEFALSE(this->auto_cal_), this->frequency_, BW_HZ[this->bandwidth_], TRUEFALSE(this->lna_boost_),
+                pa_pin, this->pa_power_, progmem_read_uint16(&RAMP[this->pa_ramp_]));
   if (this->modulation_ == MOD_FSK) {
     ESP_LOGCONFIG(TAG,
                   "  Deviation: %" PRIu32 " Hz\n"
