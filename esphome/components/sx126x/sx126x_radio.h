@@ -62,7 +62,7 @@ struct RadioEffects {
   float rssi{0};
   float snr{0};
   // With received set: the length of the packet in the buffer.
-  uint8_t packet_length{0};
+  uint16_t packet_length{0};
   bool report{false};
   // A send ended, and result is its outcome.
   bool finished{false};
@@ -102,6 +102,9 @@ class SX126xRadio {
   RadioState state() const { return this->state_; }
   bool busy() const { return this->busy_; }
   bool is_transmitting() const { return this->state_ == RadioState::RADIO_STATE_TRANSMITTING; }
+#ifdef USE_SX126X_LONG_PACKET
+  bool is_receiving_long_packet() const { return this->long_rx_active_; }
+#endif
   // A held packet may be discarded: explicit reconfiguration is the recovery path.
   bool can_configure() const { return !this->busy_ && !this->is_transmitting(); }
   bool can_change_mode() const { return !this->busy_ && this->state_ == RadioState::RADIO_STATE_IDLE; }
@@ -128,7 +131,7 @@ class SX126xRadio {
   // Sets finished only if listener owns the current send.
   RadioEffects cancel_transmit(SX126xTransmitListener *listener);
   // One loop step: polls a send, or reads a received packet into packet.
-  RadioEffects poll(uint32_t now, std::span<uint8_t, SX126X_MAX_PACKET_SIZE> packet);
+  RadioEffects poll(uint32_t now, std::span<uint8_t> packet);
 
  private:
   struct TxOperation {
@@ -146,16 +149,31 @@ class SX126xRadio {
   // A received packet that passed its CRC is in the FIFO
   bool packet_waiting_();
   RadioEffects finish_transmit_(SX126xError result);
-  RadioEffects receive_(bool holding, uint32_t now, std::span<uint8_t, SX126X_MAX_PACKET_SIZE> packet);
+  RadioEffects receive_(bool holding, uint32_t now, std::span<uint8_t> packet);
+#ifdef USE_SX126X_LONG_PACKET
+  void reset_long_packet_state_();
+  bool restart_long_packet_rx_();
+  RadioEffects poll_long_packet_(uint32_t now, std::span<uint8_t> packet);
+#endif
   SX126xCommands commands_;
   AppliedProfile applied_;
   TxOperation tx_;
-  uint32_t rx_retry_started_ms_{0};
-  uint32_t preamble_seen_ms_{0};  // when read_rssi_instant() first saw the current preamble flag
-  uint16_t pending_irq_{0};       // flags of a received packet whose read failed after they were cleared
   GPIOPin *dio1_pin_{nullptr};
   GPIOPin *rst_pin_{nullptr};
+  uint32_t rx_retry_started_ms_{0};
+  uint32_t preamble_seen_ms_{0};  // when read_rssi_instant() first saw the current preamble flag
+#ifdef USE_SX126X_LONG_PACKET
+  uint32_t long_rx_last_byte_ms_{0};
+  float long_rx_rssi_{0};
+  uint16_t long_rx_received_{0};
+  uint16_t long_rx_expected_{0};
+#endif
+  uint16_t pending_irq_{0};  // flags of a received packet whose read failed after they were cleared
   RadioState state_{RadioState::RADIO_STATE_NEEDS_CONFIGURATION};
+#ifdef USE_SX126X_LONG_PACKET
+  uint8_t long_rx_read_offset_{0};
+  bool long_rx_active_{false};
+#endif
   bool busy_{false};
   bool rx_retry_pending_{false};
   bool preamble_seen_{false};

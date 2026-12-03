@@ -58,6 +58,13 @@ void SX126x::apply_(const RadioEffects &effects) {
   } else if (this->radio_.state() != RadioState::RADIO_STATE_NEEDS_CONFIGURATION) {
     this->enable_loop();
   }
+#ifdef USE_SX126X_LONG_PACKET
+  if (this->radio_.is_receiving_long_packet()) {
+    this->high_freq_.start();
+  } else {
+    this->high_freq_.stop();
+  }
+#endif
   this->watch_configuration_();
   // The packet buffer is borrowed from the status report until listeners return;
   // loop() will not refill it meanwhile.
@@ -225,14 +232,15 @@ void SX126x::dump_config() {
                 "  Bandwidth: %" PRIu32 " Hz\n"
                 "  PA Power: %" PRId8 " dBm\n"
                 "  PA Ramp: %" PRIu16 " us\n"
-                "  Payload Length: %" PRIu8 "\n"
+                "  Payload Length: %" PRIu16 "\n"
                 "  CRC Enable: %s\n"
                 "  Rx Boost: %s\n"
                 "  Rx Start: %s\n"
                 "  Use DC-DC: %s",
                 this->version_, this->requested_profile_.frequency,
                 SX126xCommands::bandwidth_hz(this->requested_profile_.bandwidth), this->requested_profile_.pa_power,
-                SX126xCommands::ramp_us(this->requested_profile_.pa_ramp), this->requested_profile_.payload_length,
+                SX126xCommands::ramp_us(this->requested_profile_.pa_ramp),
+                static_cast<uint16_t>(this->requested_profile_.payload_length),
                 TRUEFALSE(this->requested_profile_.crc_enable), TRUEFALSE(this->requested_profile_.rx_boost),
                 TRUEFALSE(this->requested_profile_.rx_start), TRUEFALSE(this->requested_profile_.use_dcdc));
   if (this->requested_profile_.modulation == PACKET_TYPE_GFSK) {
