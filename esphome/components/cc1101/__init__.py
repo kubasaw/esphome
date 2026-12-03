@@ -7,6 +7,7 @@ from esphome.components import spi
 from esphome.components.const import CONF_CRC_ENABLE, CONF_ON_PACKET, CONF_PACKET_MODE
 from esphome.components.radio_common import (
     MAX_LONG_PACKET_LENGTH,
+    add_long_packet_defines,
     is_long_packet_length,
     setup_payload_length,
     validate_raw_data,
@@ -31,7 +32,6 @@ MULTI_CONF = True
 ns = cg.esphome_ns.namespace("cc1101")
 CC1101Component = ns.class_("CC1101Component", cg.Component, spi.SPIDevice)
 CC1101Listener = ns.class_("CC1101Listener")
-PACKET_TYPE = cg.std_vector.template(cg.uint8)
 RX_FIFO_SIZE = 64
 
 # Config keys
@@ -311,19 +311,25 @@ async def to_code(config):
     if (packet_length := config.get(CONF_PACKET_LENGTH)) is not None:
         # packet_mode can also be switched on at run time, so this does not check it
         if _is_long_packet(packet_length):
-            cg.add_define("USE_CC1101_LONG_PACKET")
+            add_long_packet_defines(
+                DOMAIN,
+                "CC1101",
+                lambda c: _is_long_packet(c.get(CONF_PACKET_LENGTH)),
+                CONF_PACKET_LENGTH,
+                min_buffer_size=RX_FIFO_SIZE,
+                max_length=MAX_LONG_PACKET_LENGTH,
+            )
         await setup_payload_length(
             var,
             packet_length,
             lambda_setter="set_packet_length_lambda",
             value_setter="set_packet_length",
-            arg_type=PACKET_TYPE.operator("ref").operator("const"),
         )
     if CONF_ON_PACKET in config:
         await automation.build_automation(
             var.get_packet_trigger(),
             [
-                (PACKET_TYPE, "x"),
+                (cg.ByteView, "x"),
                 (cg.float_, "freq_offset"),
                 (cg.float_, "rssi"),
                 (cg.uint8, "lqi"),
