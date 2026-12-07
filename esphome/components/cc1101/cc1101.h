@@ -57,12 +57,13 @@ class CC1101Component final : public Component,
   // GDO Pin Configuration
   void set_gdo0_pin(InternalGPIOPin *pin) { this->gdo0_pin_ = pin; }
 
-  // Configuration Setters
+  // Precomputed register + PA initialization from Python codegen
+  void set_initial_config(const uint8_t *regs_progmem, uint8_t pa_byte, float requested_power, float effective_power);
+
+  // Runtime configuration setters (used by cc1101.set_* actions)
   void set_output_power(float value);
   void set_rx_attenuation(RxAttenuation value);
   void set_dc_blocking_filter(bool value);
-
-  // Tuner settings
   void set_frequency(float value);
   void set_if_frequency(float value);
   void set_filter_bandwidth(float value);
@@ -71,37 +72,8 @@ class CC1101Component final : public Component,
   void set_fsk_deviation(float value);
   void set_msk_deviation(uint8_t value);
   void set_symbol_rate(float value);
-  void set_sync_mode(SyncMode value);
-  void set_carrier_sense_above_threshold(bool value);
   void set_modulation_type(Modulation value);
   void set_manchester(bool value);
-  void set_num_preamble(uint8_t value);
-  void set_sync1(uint8_t value);
-  void set_sync0(uint8_t value);
-
-  // AGC settings
-  void set_magn_target(MagnTarget value);
-  void set_max_lna_gain(MaxLnaGain value);
-  void set_max_dvga_gain(MaxDvgaGain value);
-  void set_carrier_sense_abs_thr(int8_t value);
-  void set_carrier_sense_rel_thr(CarrierSenseRelThr value);
-  void set_lna_priority(bool value);
-  void set_filter_length_fsk_msk(FilterLengthFskMsk value);
-  void set_filter_length_ask_ook(FilterLengthAskOok value);
-  void set_freeze(Freeze value);
-  void set_wait_time(WaitTime value);
-  void set_hyst_level(HystLevel value);
-
-  // Frequency offset compensation and bit synchronization settings
-  void set_foc_bs_cs_gate(bool value);
-  void set_foc_limit(FocLimit value);
-  void set_foc_pre_k(FocPreK value);
-  void set_foc_post_k(FocPostK value);
-  void set_bs_limit(BsLimit value);
-  void set_bs_pre_ki(BsPreKi value);
-  void set_bs_pre_kp(BsPreKp value);
-  void set_bs_post_ki(BsPostKi value);
-  void set_bs_post_kp(BsPostKp value);
 
   // Packet mode settings
   void set_packet_mode(bool value);
@@ -109,8 +81,6 @@ class CC1101Component final : public Component,
 #ifdef USE_CC1101_LONG_PACKET
   void set_packet_length_lambda(packet_length_func_t func);
 #endif
-  void set_crc_enable(bool value);
-  void set_whitening(bool value);
 
   // Packet mode operations
   CC1101Error transmit_packet(const std::vector<uint8_t> &packet) {
