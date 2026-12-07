@@ -167,6 +167,7 @@ def test_short_packet_has_no_long_packet_define(
 ) -> None:
     """A config without long packets leaves the support out."""
     main_cpp = generate_main(component_config_path("packet_tables.yaml"))
+    assert "->set_profile(sx127x::RadioProfile{" in main_cpp
     assert "USE_SX127X_LONG_PACKET" not in {d.name for d in CORE.defines}
     assert "->set_dio1_pin(" not in main_cpp
-    assert "->set_bitrate(" not in main_cpp
+    assert ".bitrate =" not in main_cpp

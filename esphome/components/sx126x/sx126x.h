@@ -48,23 +48,13 @@ class SX126x final : public Component {
   void setup() override;
   void loop() override;
   void dump_config() override;
+  void set_profile(const RadioProfile &profile) { this->requested_profile_ = profile; }
   void set_bandwidth(SX126xBw bandwidth) { this->requested_profile_.bandwidth = bandwidth; }
   void set_bitrate(uint32_t bitrate) { this->requested_profile_.bitrate = bitrate; }
   void set_busy_pin(GPIOPin *busy_pin) { this->radio_.bus().set_busy_pin(busy_pin); }
-  void set_coding_rate(uint8_t coding_rate) { this->requested_profile_.coding_rate = coding_rate; }
   void set_crc_enable(bool crc_enable) { this->requested_profile_.crc_enable = crc_enable; }
-  void set_crc_inverted(bool crc_inverted) { this->requested_profile_.crc_inverted = crc_inverted; }
-  void set_crc_size(uint8_t crc_size) { this->requested_profile_.crc_size = crc_size; }
-  void set_crc_polynomial(uint16_t crc_polynomial) { this->requested_profile_.crc_polynomial = crc_polynomial; }
-  void set_crc_initial(uint16_t crc_initial) { this->requested_profile_.crc_initial = crc_initial; }
-  void set_whitening_enable(bool whitening_enable) { this->requested_profile_.whitening_enable = whitening_enable; }
-  void set_whitening_initial(uint16_t whitening_initial) {
-    this->requested_profile_.whitening_initial = whitening_initial;
-  }
-  void set_deviation(uint32_t deviation) { this->requested_profile_.deviation = deviation; }
   void set_dio1_pin(GPIOPin *dio1_pin) { this->radio_.set_dio1_pin(dio1_pin); }
   void set_frequency(uint32_t frequency) { this->requested_profile_.frequency = frequency; }
-  void set_sx1261(bool sx1261) { this->requested_profile_.sx1261 = sx1261; }
   // Mode changes are ignored with a warning unless the radio is idle and configured.
   void set_mode_rx();
   void set_mode_tx();
@@ -72,25 +62,19 @@ class SX126x final : public Component {
   void set_mode_sleep(bool cold = false);
   void set_modulation(uint8_t modulation) { this->requested_profile_.modulation = modulation; }
   void set_pa_power(int8_t power) { this->requested_profile_.pa_power = power; }
-  void set_pa_ramp(uint8_t ramp) { this->requested_profile_.pa_ramp = ramp; }
 #ifdef USE_SX126X_LONG_PACKET
   void set_payload_length(uint16_t payload_length) { this->requested_profile_.payload_length = payload_length; }
   void set_payload_length_lambda(payload_length_func_t func) { this->requested_profile_.payload_length_func = func; }
 #else
   void set_payload_length(uint8_t payload_length) { this->requested_profile_.payload_length = payload_length; }
 #endif
-  void set_preamble_detect(uint16_t preamble_detect) { this->requested_profile_.preamble_detect = preamble_detect; }
   void set_preamble_size(uint16_t preamble_size) { this->requested_profile_.preamble_size = preamble_size; }
   void set_rst_pin(GPIOPin *rst_pin) { this->radio_.set_rst_pin(rst_pin); }
-  void set_rx_boost(bool rx_boost) { this->requested_profile_.rx_boost = rx_boost; }
   void set_rx_start(bool rx_start) { this->requested_profile_.rx_start = rx_start; }
   void set_rf_switch(bool rf_switch) { this->requested_profile_.rf_switch = rf_switch; }
-  void set_use_dcdc(bool use_dcdc) { this->requested_profile_.use_dcdc = use_dcdc; }
-  void set_shaping(uint8_t shaping) { this->requested_profile_.shaping = shaping; }
   void set_spreading_factor(uint8_t spreading_factor) { this->requested_profile_.spreading_factor = spreading_factor; }
   void set_sync_value(const std::vector<uint8_t> &sync_value) { this->requested_profile_.set_sync_value(sync_value); }
   void set_tcxo_voltage(uint8_t tcxo_voltage) { this->requested_profile_.tcxo_voltage = tcxo_voltage; }
-  void set_tcxo_delay(uint32_t tcxo_delay) { this->requested_profile_.tcxo_delay = tcxo_delay; }
   void run_image_cal();
   // Moves the radio to another frequency without a reset, then receives or sleeps as configured. Ignored unless idle;
   // an unconfigured or cold-sleeping radio gets it at its next configuration. Run run_image_cal() after a band change.
