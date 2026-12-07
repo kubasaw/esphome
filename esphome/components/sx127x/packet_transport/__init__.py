@@ -19,6 +19,8 @@ from .. import (
     sx127x_ns,
 )
 
+AUTO_LOAD = ["radio_common"]
+
 SX127xTransport = sx127x_ns.class_(
     "SX127xTransport", PacketTransport, PollingComponent, SX127xListener
 )

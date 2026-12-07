@@ -1,29 +1,40 @@
-from dataclasses import dataclass
-from typing import Any
-
 from esphome import automation, pins
 import esphome.codegen as cg
-from esphome.components import spi
+from esphome.components import radio_common, spi
 from esphome.components.const import (
     CONF_BANDWIDTH,
     CONF_BITRATE,
+    CONF_BITSYNC,
+    CONF_CODING_RATE,
     CONF_CRC_ENABLE,
     CONF_DEVIATION,
+    CONF_DIO0_PIN,
+    CONF_DIO1_PIN,
     CONF_MODULATION,
     CONF_ON_PACKET,
+    CONF_PA_PIN,
     CONF_PA_POWER,
     CONF_PA_RAMP,
     CONF_PACKET_MODE,
     CONF_PAYLOAD_LENGTH,
+    CONF_PREAMBLE_DETECT,
     CONF_PREAMBLE_SIZE,
     CONF_RST_PIN,
+    CONF_RX_FLOOR,
     CONF_RX_START,
     CONF_SHAPING,
+    CONF_SPREADING_FACTOR,
     CONF_SYNC_VALUE,
 )
+from esphome.components.radio_common import (
+    MAX_LONG_PACKET_LENGTH,
+    add_long_packet_defines,
+    is_long_packet_length,
+    long_packet_buffer_size,
+    setup_payload_length,
+)
 import esphome.config_validation as cv
-from esphome.const import CONF_DATA, CONF_FREQUENCY
-from esphome.core import CORE, core_data_accessor
+from esphome.const import CONF_FREQUENCY
 from esphome.types import ConfigType
 
 DOMAIN = "sx127x"
@@ -35,16 +46,8 @@ CONF_SX127X_ID = "sx127x_id"
 
 CONF_AFC_BANDWIDTH = "afc_bandwidth"
 CONF_AUTO_CAL = "auto_cal"
-CONF_BITSYNC = "bitsync"
-CONF_CODING_RATE = "coding_rate"
-CONF_DIO0_PIN = "dio0_pin"
-CONF_DIO1_PIN = "dio1_pin"
-CONF_PA_PIN = "pa_pin"
-CONF_PREAMBLE_DETECT = "preamble_detect"
 CONF_PREAMBLE_ERRORS = "preamble_errors"
 CONF_PREAMBLE_POLARITY = "preamble_polarity"
-CONF_RX_FLOOR = "rx_floor"
-CONF_SPREADING_FACTOR = "spreading_factor"
 
 sx127x_ns = cg.esphome_ns.namespace("sx127x")
 SX127x = sx127x_ns.class_("SX127x", cg.Component, spi.SPIDevice)
@@ -120,35 +123,22 @@ SHAPING = {
 }
 
 
-def validate_raw_data(value: Any) -> bytes | list[int]:
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    if isinstance(value, list):
-        return cv.Schema([cv.hex_uint8_t])(value)
-    raise cv.Invalid(
-        "data must either be a string wrapped in quotes or a list of bytes"
-    )
-
-
 MAX_PACKET_SIZE = 255
 FIFO_SIZE = 64
-MAX_LONG_PACKET_LENGTH = 1024
 # The radio's payload length register is 8 bits, and empty packets are rejected.
-validate_packet_data = cv.All(validate_raw_data, cv.Length(min=1, max=MAX_PACKET_SIZE))
+validate_packet_data = radio_common.validate_packet_data(MAX_PACKET_SIZE)
 
 
 def is_long_packet(config: ConfigType) -> bool:
     """Whether config uses long packet RX (payload_length above FIFO_SIZE or lambda)."""
     if config[CONF_MODULATION] == "LORA" or not config.get(CONF_PACKET_MODE):
         return False
-    payload_length = config[CONF_PAYLOAD_LENGTH]
-    return cg.is_template(payload_length) or payload_length > FIFO_SIZE
+    return is_long_packet_length(config[CONF_PAYLOAD_LENGTH], FIFO_SIZE)
 
 
 def long_packet_size(config: ConfigType) -> int:
     """The largest packet a long packet config receives."""
-    payload_length = config[CONF_PAYLOAD_LENGTH]
-    return MAX_LONG_PACKET_LENGTH if cg.is_template(payload_length) else payload_length
+    return long_packet_buffer_size(config[CONF_PAYLOAD_LENGTH], MAX_LONG_PACKET_LENGTH)
 
 
 def validate_config(config: ConfigType) -> ConfigType:
@@ -274,15 +264,6 @@ CONFIG_SCHEMA = (
 )
 
 
-@dataclass
-class SX127xData:
-    # The long packet defines depend on every radio's config, so the first long packet radio adds them
-    long_packet_defines_added: bool = False
-
-
-_get_data = core_data_accessor(DOMAIN, SX127xData)
-
-
 async def to_code(config: ConfigType) -> None:
     var = await spi.new_spi_component(config)
     if CONF_ON_PACKET in config:
@@ -313,30 +294,16 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_pa_power(config[CONF_PA_POWER]))
     cg.add(var.set_shaping(config[CONF_SHAPING]))
     cg.add(var.set_crc_enable(config[CONF_CRC_ENABLE]))
-    if is_long_packet(config) and not (data := _get_data()).long_packet_defines_added:
-        data.long_packet_defines_added = True
-        cg.add_define("USE_SX127X_LONG_PACKET")
-        # Each radio's own buffer gets this size, so it also fits the 255 bytes a short or LoRa radio needs
-        cg.add_define(
-            "SX127X_LONG_PACKET_BUFFER_SIZE",
-            max(
-                MAX_PACKET_SIZE,
-                *(
-                    long_packet_size(c)
-                    for c in CORE.config[DOMAIN]
-                    if is_long_packet(c)
-                ),
-            ),
+    if is_long_packet(config):
+        add_long_packet_defines(
+            DOMAIN,
+            "SX127X",
+            is_long_packet,
+            CONF_PAYLOAD_LENGTH,
+            min_buffer_size=MAX_PACKET_SIZE,
+            max_length=MAX_LONG_PACKET_LENGTH,
         )
-    if cg.is_template(config[CONF_PAYLOAD_LENGTH]):
-        lambda_ = await cg.process_lambda(
-            config[CONF_PAYLOAD_LENGTH],
-            [(cg.ByteView, "x")],
-            return_type=cg.int32,
-        )
-        cg.add(var.set_payload_length_lambda(lambda_))
-    else:
-        cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
+    await setup_payload_length(var, config[CONF_PAYLOAD_LENGTH])
     cg.add(var.set_preamble_detect(config[CONF_PREAMBLE_DETECT]))
     cg.add(var.set_preamble_size(config[CONF_PREAMBLE_SIZE]))
     cg.add(var.set_preamble_polarity(config[CONF_PREAMBLE_POLARITY]))
@@ -348,52 +315,17 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_rx_start(config[CONF_RX_START]))
 
 
-NO_ARGS_ACTION_SCHEMA = automation.maybe_simple_id(
-    {
-        cv.GenerateID(): cv.use_id(SX127x),
-    }
-)
-
-
-for _name, _call in (
-    ("sx127x.run_image_cal", "run_image_cal()"),
-    ("sx127x.set_mode_tx", "set_mode_tx()"),
-    ("sx127x.set_mode_rx", "set_mode_rx()"),
-    ("sx127x.set_mode_sleep", "set_mode_sleep()"),
-    ("sx127x.set_mode_standby", "set_mode_standby()"),
-):
-    automation.register_apply_action(
-        _name, NO_ARGS_ACTION_SCHEMA, automation.ApplyCall(_call)
-    )
-
-
-SEND_PACKET_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(SX127x),
-        cv.Required(CONF_DATA): cv.templatable(validate_packet_data),
-    },
-    key=CONF_DATA,
-)
-
-
-automation.register_apply_action(
-    "sx127x.send_packet",
-    SEND_PACKET_ACTION_SCHEMA,
-    automation.ApplyBytes(CONF_DATA, "transmit_packet({})", stack=MAX_PACKET_SIZE),
-)
-
-
-SET_FREQUENCY_ACTION_SCHEMA = cv.maybe_simple_value(
-    {
-        cv.GenerateID(): cv.use_id(SX127x),
-        cv.Required(CONF_FREQUENCY): cv.templatable(validate_frequency),
-    },
-    key=CONF_FREQUENCY,
-)
-
-
-automation.register_apply_action(
-    "sx127x.set_frequency",
-    SET_FREQUENCY_ACTION_SCHEMA,
-    automation.ApplyField(CONF_FREQUENCY, "retune", cg.uint32),
+SEND_PACKET_ACTION_SCHEMA = radio_common.register_radio_actions(
+    DOMAIN,
+    SX127x,
+    no_args_calls=(
+        ("run_image_cal", "run_image_cal()"),
+        ("set_mode_tx", "set_mode_tx()"),
+        ("set_mode_rx", "set_mode_rx()"),
+        ("set_mode_sleep", "set_mode_sleep()"),
+        ("set_mode_standby", "set_mode_standby()"),
+    ),
+    send_packet_validator=validate_packet_data,
+    send_packet_stack=MAX_PACKET_SIZE,
+    frequency_validator=validate_frequency,
 )
