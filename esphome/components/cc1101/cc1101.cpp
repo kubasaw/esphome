@@ -192,11 +192,24 @@ void CC1101Component::write_registers_() {
   this->registers_dirty_ = false;
 }
 
-void CC1101Component::call_listeners_(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi) {
+void CC1101Listener::on_packet(std::span<const uint8_t> packet, float freq_offset, float rssi, uint8_t lqi) {
+  static bool warned = false;
+  if (!warned) {
+    warned = true;
+    ESP_LOGW(TAG, "A listener does not override on_packet(std::span<const uint8_t>, float, float, uint8_t); the "
+                  "deprecated vector form is used, removed in 2027.6.0");
+  }
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+  this->on_packet(std::vector<uint8_t>(packet.begin(), packet.end()), freq_offset, rssi, lqi);
+#pragma GCC diagnostic pop
+}
+
+void CC1101Component::call_listeners_(std::span<const uint8_t> packet, float freq_offset, float rssi, uint8_t lqi) {
   for (auto &listener : this->listeners_) {
     listener->on_packet(packet, freq_offset, rssi, lqi);
   }
-  this->packet_trigger_.trigger(packet, freq_offset, rssi, lqi);
+  this->packet_trigger_.trigger(ByteView(packet.data(), packet.size()), freq_offset, rssi, lqi);
 }
 
 float CC1101Component::symbol_rate_() const {
@@ -218,7 +231,7 @@ void CC1101Component::arm_length_(uint16_t length) {
 }
 
 void CC1101Component::reset_long_packet_rx_() {
-  this->packet_.clear();
+  this->packet_received_length_ = 0;
   this->packet_last_byte_ms_ = 0;
   this->high_freq_.stop();
   this->arm_length_(this->packet_length_func_ != nullptr ? 0 : this->packet_length_);
@@ -236,7 +249,7 @@ void CC1101Component::maybe_switch_long_packet_to_fixed_() {
       expected % 256 == 0) {
     return;
   }
-  const uint16_t received = this->packet_.size();
+  const uint16_t received = this->packet_received_length_;
   if (expected - received >= 256) {
     return;
   }
@@ -248,36 +261,30 @@ void CC1101Component::maybe_switch_long_packet_to_fixed_() {
 }
 
 void CC1101Component::finish_long_packet_() {
-  this->packet_.resize(this->packet_expected_length_);
+  const uint16_t length = this->packet_expected_length_;
   this->read_(Register::FREQEST);
   this->read_(Register::LQI);
   const float freq_offset = freq_offset_hz(this->state_.FREQEST);
   const uint8_t lqi = this->state_.LQI & STATUS_LQI_MASK;
+  const float rssi = rssi_dbm(this->long_packet_rssi_);
   // No CRC check: crc_enable is rejected for long packets, CRC_OK is only set after the last payload byte.
-  // Restart RX before dispatching so a callback may change settings; swapping back keeps the reserved capacity
-  // unless a callback reserved a larger buffer.
-  std::vector<uint8_t> packet;
-  packet.swap(this->packet_);
+  // Restart RX before dispatching so a callback may change settings; reset_long_packet_rx_() only resets the counter.
   this->restart_long_packet_rx_();
-  this->call_listeners_(packet, freq_offset, rssi_dbm(this->long_packet_rssi_), lqi);
-  if (packet.capacity() > this->packet_.capacity()) {
-    packet.clear();
-    this->packet_.swap(packet);
-  }
+  this->call_listeners_(std::span<const uint8_t>(this->packet_.data(), length), freq_offset, rssi, lqi);
 }
 
 void CC1101Component::handle_long_packet_(uint8_t rx_bytes) {
   // Leave one byte in the FIFO unless it holds the rest of the packet (datasheet section 20)
   uint16_t to_read = rx_bytes > 0 ? rx_bytes - 1 : 0;
   if (this->packet_expected_length_ > 0) {
-    const uint16_t remaining = this->packet_expected_length_ - this->packet_.size();
+    const uint16_t remaining = this->packet_expected_length_ - this->packet_received_length_;
     if (remaining <= rx_bytes) {
       to_read = remaining;
     }
   }
 
   if (to_read == 0) {
-    if (this->packet_.empty()) {
+    if (this->packet_received_length_ == 0) {
       return;
     }
     // Discard a packet when no byte arrived for the air time of PACKET_IDLE_TIMEOUT_BYTES
@@ -286,13 +293,21 @@ void CC1101Component::handle_long_packet_(uint8_t rx_bytes) {
                  PACKET_IDLE_TIMEOUT_MIN_MS);
     if (App.get_loop_component_start_time() - this->packet_last_byte_ms_ > timeout_ms) {
       ESP_LOGW(TAG, "Packet receive timeout, discarding packet: received=%u expected=%u fifo=%u",
-               static_cast<uint16_t>(this->packet_.size()), this->packet_expected_length_, rx_bytes);
+               this->packet_received_length_, this->packet_expected_length_, rx_bytes);
       this->restart_long_packet_rx_();
     }
     return;
   }
 
-  const size_t old_size = this->packet_.size();
+  if (this->packet_received_length_ + to_read > this->packet_.size()) {
+    ESP_LOGW(TAG, "Packet length exceeds maximum, discarding packet: length=%u max=%u",
+             static_cast<unsigned>(this->packet_received_length_ + to_read),
+             static_cast<unsigned>(this->packet_.size()));
+    this->restart_long_packet_rx_();
+    return;
+  }
+
+  const size_t old_size = this->packet_received_length_;
   if (old_size == 0) {
     // The RSSI register follows the live signal; sample it while the packet is still on air
     this->read_(Register::RSSI);
@@ -303,50 +318,42 @@ void CC1101Component::handle_long_packet_(uint8_t rx_bytes) {
   // Read through an aligned buffer: for an unaligned target the ESP32 SPI driver allocates a bounce buffer
   alignas(4) uint8_t staged[RX_FIFO_SIZE];
   this->read_(Register::FIFO, staged, to_read);
-  this->packet_.resize(old_size + to_read);
   std::memcpy(this->packet_.data() + old_size, staged, to_read);
+  this->packet_received_length_ += to_read;
   this->packet_last_byte_ms_ = App.get_loop_component_start_time();
-  ESP_LOGVV(TAG, "Drained RX FIFO: read=%u received=%u expected=%u fifo=%u", to_read,
-            static_cast<uint16_t>(this->packet_.size()), this->packet_expected_length_, rx_bytes);
+  ESP_LOGVV(TAG, "Drained RX FIFO: read=%u received=%u expected=%u fifo=%u", to_read, this->packet_received_length_,
+            this->packet_expected_length_, rx_bytes);
 
   if (this->packet_expected_length_ == 0 && this->packet_length_func_ != nullptr) {
-    const int32_t length = this->packet_length_func_(this->packet_);
+    const int32_t length = this->packet_length_func_(ByteView(this->packet_.data(), this->packet_received_length_));
     if (length < 0) {
-      ESP_LOGVV(TAG, "Packet length lambda discarded packet: received=%u", static_cast<uint16_t>(this->packet_.size()));
+      ESP_LOGVV(TAG, "Packet length lambda discarded packet: received=%u", this->packet_received_length_);
       this->restart_long_packet_rx_();
       return;
     }
-    if (length > MAX_PACKET_LENGTH) {
+    if (static_cast<size_t>(length) > this->packet_.size()) {
       ESP_LOGW(TAG, "Packet length exceeds maximum, discarding packet: length=%" PRId32 " max=%u", length,
-               MAX_PACKET_LENGTH);
+               static_cast<unsigned>(this->packet_.size()));
       this->restart_long_packet_rx_();
       return;
     }
     if (length > 0) {
       this->arm_length_(static_cast<uint16_t>(length));
       // A packet shorter than the first FIFO drain is already complete; finish_long_packet_() truncates it
-      if (this->packet_expected_length_ <= this->packet_.size()) {
+      if (this->packet_expected_length_ <= this->packet_received_length_) {
         this->finish_long_packet_();
         return;
       }
       this->write_(Register::PKTLEN);
       this->write_(Register::PKTCTRL0);
-      ESP_LOGVV(TAG, "Resolved packet length: received=%u expected=%u pktlen=%u",
-                static_cast<uint16_t>(this->packet_.size()), this->packet_expected_length_, this->state_.PKTLEN);
+      ESP_LOGVV(TAG, "Resolved packet length: received=%u expected=%u pktlen=%u", this->packet_received_length_,
+                this->packet_expected_length_, this->state_.PKTLEN);
     }
-  }
-
-  // Only reachable while the length is still unknown; a known length caps every read
-  if (this->packet_.size() > MAX_PACKET_LENGTH) {
-    ESP_LOGW(TAG, "Packet length exceeds maximum, discarding packet: length=%u max=%u",
-             static_cast<uint16_t>(this->packet_.size()), MAX_PACKET_LENGTH);
-    this->restart_long_packet_rx_();
-    return;
   }
 
   this->maybe_switch_long_packet_to_fixed_();
 
-  if (this->packet_expected_length_ > 0 && this->packet_.size() >= this->packet_expected_length_) {
+  if (this->packet_expected_length_ > 0 && this->packet_received_length_ >= this->packet_expected_length_) {
     this->finish_long_packet_();
   }
 }
@@ -364,13 +371,13 @@ void CC1101Component::loop_long_packet_() {
   for (uint8_t i = 0; i < RX_FIFO_SIZE / RX_FIFO_THRESHOLD + 2 && this->gdo0_pin_->digital_read(); i++) {
     this->read_(Register::MARCSTATE);
     if (static_cast<State>(this->state_.MARC_STATE) == State::RXFIFO_OVERFLOW) {
-      ESP_LOGW(TAG, "RX FIFO overflow, discarding packet: received=%u expected=%u",
-               static_cast<uint16_t>(this->packet_.size()), this->packet_expected_length_);
+      ESP_LOGW(TAG, "RX FIFO overflow, discarding packet: received=%u expected=%u", this->packet_received_length_,
+               this->packet_expected_length_);
       this->restart_long_packet_rx_();
       return;
     }
     this->handle_long_packet_(RX_FIFO_THRESHOLD);
-    if (this->packet_.empty()) {
+    if (this->packet_received_length_ == 0) {
       return;  // finished or discarded
     }
   }
@@ -392,12 +399,12 @@ void CC1101Component::loop_long_packet_() {
   rx_bytes = this->state_.NUM_RXBYTES;
   // More than the FIFO holds can only be a misread; the staged drain buffer is FIFO sized
   if (this->state_.RXFIFO_OVERFLOW || rx_bytes > RX_FIFO_SIZE) {
-    ESP_LOGW(TAG, "RX FIFO overflow, discarding packet: received=%u expected=%u fifo=%u",
-             static_cast<uint16_t>(this->packet_.size()), this->packet_expected_length_, rx_bytes);
+    ESP_LOGW(TAG, "RX FIFO overflow, discarding packet: received=%u expected=%u fifo=%u", this->packet_received_length_,
+             this->packet_expected_length_, rx_bytes);
     this->restart_long_packet_rx_();
     return;
   }
-  if (rx_bytes == 0 && this->packet_.empty() && !this->gdo0_pin_->digital_read()) {
+  if (rx_bytes == 0 && this->packet_received_length_ == 0 && !this->gdo0_pin_->digital_read()) {
     this->disable_loop();
     return;
   }
@@ -455,7 +462,6 @@ void CC1101Component::loop() {
     this->enter_rx_();
     return;
   }
-  this->packet_.resize(payload_length);
   this->read_(Register::FIFO, this->packet_.data(), payload_length);
 
   // Read status from registers (more reliable than FIFO status bytes due to timing issues)
@@ -467,7 +473,7 @@ void CC1101Component::loop() {
   bool crc_ok = (this->state_.LQI & STATUS_CRC_OK_MASK) != 0;
   uint8_t lqi = this->state_.LQI & STATUS_LQI_MASK;
   if (this->state_.CRC_EN == 0 || crc_ok) {
-    this->call_listeners_(this->packet_, freq_offset, rssi, lqi);
+    this->call_listeners_(std::span<const uint8_t>(this->packet_.data(), payload_length), freq_offset, rssi, lqi);
   }
   // A listener may have powered the radio down
   if (this->sleeping_) {
@@ -1090,7 +1096,7 @@ void CC1101Component::configure_packet_mode_() {
 #ifdef USE_CC1101_LONG_PACKET
   // Ends a long reception in progress, also when switching to a short packet mode
   this->high_freq_.stop();
-  this->packet_.clear();
+  this->packet_received_length_ = 0;
 #endif
   if (!this->packet_mode_) {
     this->state_.PKT_FORMAT = static_cast<uint8_t>(PacketFormat::PACKET_FORMAT_ASYNC_SERIAL);
@@ -1103,9 +1109,6 @@ void CC1101Component::configure_packet_mode_() {
       // Threshold-only signal, reasserts after each partial FIFO drain
       this->state_.GDO0_CFG = 0x00;
       this->state_.FIFO_THR = 7;
-      // Reserve once so receiving never allocates; a lambda may read one FIFO drain past MAX_PACKET_LENGTH
-      this->packet_.reserve(this->packet_length_func_ != nullptr ? MAX_PACKET_LENGTH + RX_FIFO_SIZE
-                                                                 : this->packet_length_);
       this->reset_long_packet_rx_();
     } else
 #endif
@@ -1160,6 +1163,10 @@ void CC1101Component::set_packet_length(uint16_t value) {
     return;
   }
 #else
+  if (value > CC1101_PACKET_BUFFER_SIZE) {
+    ESP_LOGW(TAG, "Packet length %u exceeds buffer size %u", value, static_cast<unsigned>(CC1101_PACKET_BUFFER_SIZE));
+    return;
+  }
   this->packet_length_func_ = nullptr;
 #endif
   this->packet_length_ = value;

@@ -5,17 +5,34 @@
 #include "esphome/core/helpers.h"
 #include "esphome/components/spi/spi.h"
 #include "esphome/core/automation.h"
+#include "esphome/core/defines.h"
 #include "cc1101defs.h"
+#include <array>
+#include <span>
 #include <vector>
 
 namespace esphome::cc1101 {
 
+static constexpr size_t CC1101_RX_FIFO_SIZE = 64;
+#if defined(USE_CC1101_LONG_PACKET) && defined(CC1101_LONG_PACKET_BUFFER_SIZE)
+static constexpr size_t CC1101_PACKET_BUFFER_SIZE = CC1101_LONG_PACKET_BUFFER_SIZE;
+#else
+static constexpr size_t CC1101_PACKET_BUFFER_SIZE = CC1101_RX_FIFO_SIZE;
+#endif
+
 enum class CC1101Error { NONE = 0, TIMEOUT, PARAMS, CRC_ERROR, FIFO_OVERFLOW, PLL_LOCK };
-using packet_length_func_t = int32_t (*)(const std::vector<uint8_t> &);
+using packet_length_func_t = int32_t (*)(ByteView);
 
 class CC1101Listener {
  public:
-  virtual void on_packet(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi) = 0;
+  // Called from loop(); the packet is borrowed until this returns
+  virtual void on_packet(std::span<const uint8_t> packet, float freq_offset, float rssi, uint8_t lqi);
+  // Listeners written for the vector signature keep compiling; the span form above forwards to it.
+  // When the vector form is removed, make the span form pure virtual again.
+  ESPDEPRECATED("Override on_packet(std::span<const uint8_t>, float, float, uint8_t) instead. Removed in 2027.6.0",
+                "2026.12.0")
+  virtual void on_packet(const std::vector<uint8_t> & /*packet*/, float /*freq_offset*/, float /*rssi*/,
+                         uint8_t /*lqi*/) {}
 };
 
 class CC1101Component final : public Component,
@@ -101,26 +118,11 @@ class CC1101Component final : public Component,
   }
   CC1101Error transmit_packet(const uint8_t *data, size_t len);
   void register_listener(CC1101Listener *listener) { this->listeners_.push_back(listener); }
-  Trigger<std::vector<uint8_t>, float, float, uint8_t> *get_packet_trigger() { return &this->packet_trigger_; }
+  Trigger<ByteView, float, float, uint8_t> *get_packet_trigger() { return &this->packet_trigger_; }
 
  protected:
-  uint16_t chip_id_{0};
-  bool initialized_{false};
-  bool packet_mode_{false};
-  bool sleeping_{false};
-  bool registers_dirty_{false};
-
-  float output_power_requested_{10.0f};
-  float output_power_effective_{10.0f};
-  uint8_t pa_table_[PA_TABLE_SIZE]{};
-
-  CC1101State state_;
-
-  // GDO pin for packet reception
-  InternalGPIOPin *gdo0_pin_{nullptr};
-
   // Packet handling
-  void call_listeners_(const std::vector<uint8_t> &packet, float freq_offset, float rssi, uint8_t lqi);
+  void call_listeners_(std::span<const uint8_t> packet, float freq_offset, float rssi, uint8_t lqi);
   void configure_packet_mode_();
   void reconfigure_packet_length_();
   float symbol_rate_() const;
@@ -133,19 +135,6 @@ class CC1101Component final : public Component,
   void handle_long_packet_(uint8_t rx_bytes);
   void finish_long_packet_();
   void maybe_switch_long_packet_to_fixed_();
-#endif
-  Trigger<std::vector<uint8_t>, float, float, uint8_t> packet_trigger_;
-  std::vector<uint8_t> packet_;
-  std::vector<CC1101Listener *> listeners_;
-#ifdef USE_CC1101_LONG_PACKET
-  packet_length_func_t packet_length_func_{nullptr};
-  uint32_t packet_last_byte_ms_{0};
-#endif
-  uint16_t packet_length_{0};
-#ifdef USE_CC1101_LONG_PACKET
-  uint16_t packet_expected_length_{0};
-  int8_t long_packet_rssi_{0};  // raw RSSI register
-  HighFrequencyLoopRequester high_freq_;
 #endif
 
   // Low-level Helpers
@@ -163,6 +152,33 @@ class CC1101Component final : public Component,
   void enter_idle_();
   bool enter_rx_();
   bool enter_tx_();
+
+  InternalGPIOPin *gdo0_pin_{nullptr};
+  float output_power_requested_{10.0f};
+  float output_power_effective_{10.0f};
+  Trigger<ByteView, float, float, uint8_t> packet_trigger_;
+  std::vector<CC1101Listener *> listeners_;
+  alignas(4) std::array<uint8_t, CC1101_PACKET_BUFFER_SIZE> packet_;
+#ifdef USE_CC1101_LONG_PACKET
+  packet_length_func_t packet_length_func_{nullptr};
+  uint32_t packet_last_byte_ms_{0};
+#endif
+  uint16_t chip_id_{0};
+  uint16_t packet_length_{0};
+#ifdef USE_CC1101_LONG_PACKET
+  uint16_t packet_received_length_{0};
+  uint16_t packet_expected_length_{0};
+#endif
+  CC1101State state_;
+  uint8_t pa_table_[PA_TABLE_SIZE]{};
+#ifdef USE_CC1101_LONG_PACKET
+  HighFrequencyLoopRequester high_freq_;
+  int8_t long_packet_rssi_{0};  // raw RSSI register
+#endif
+  bool initialized_{false};
+  bool packet_mode_{false};
+  bool sleeping_{false};
+  bool registers_dirty_{false};
 };
 
 }  // namespace esphome::cc1101
