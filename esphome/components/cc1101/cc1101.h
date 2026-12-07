@@ -46,13 +46,17 @@ class CC1101Component final : public Component,
   void dump_config() override;
   void configure();
 
-  // Actions
+  // Actions (set_mode_* aligned with sx126x/sx127x; legacy names kept for compatibility)
   void begin_tx();
   void begin_rx();
   void reset();
   void set_idle();
   void power_down();
   void wake_up();
+  void set_mode_tx() { this->begin_tx(); }
+  void set_mode_rx() { this->begin_rx(); }
+  void set_mode_standby() { this->set_idle(); }
+  void set_mode_sleep() { this->power_down(); }
 
   // GDO Pin Configuration
   void set_gdo0_pin(InternalGPIOPin *pin) { this->gdo0_pin_ = pin; }
@@ -60,7 +64,20 @@ class CC1101Component final : public Component,
   // Precomputed register + PA initialization from Python codegen
   void set_initial_config(const uint8_t *regs_progmem, uint8_t pa_byte, float requested_power, float effective_power);
 
-  // Runtime configuration setters (used by cc1101.set_* actions)
+  // Runtime configuration setters (aligned aliases + legacy names for cc1101.set_* actions)
+  void set_pa_power(float value) { this->set_output_power(value); }
+  void set_bandwidth(float value) { this->set_filter_bandwidth(value); }
+  void set_deviation(float value) { this->set_fsk_deviation(value); }
+  void set_modulation(Modulation value) { this->set_modulation_type(value); }
+  void set_bitrate(float value) {
+    const float symbol_rate =
+        static_cast<Modulation>(this->state_.MOD_FORMAT) == Modulation::MODULATION_4_FSK ? value / 2.0f : value;
+    this->set_symbol_rate(symbol_rate);
+  }
+  void set_payload_length(uint16_t value) { this->set_packet_length(value); }
+#ifdef USE_CC1101_LONG_PACKET
+  void set_payload_length_lambda(packet_length_func_t func) { this->set_packet_length_lambda(func); }
+#endif
   void set_output_power(float value);
   void set_rx_attenuation(RxAttenuation value);
   void set_dc_blocking_filter(bool value);

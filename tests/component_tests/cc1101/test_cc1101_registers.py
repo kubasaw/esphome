@@ -116,3 +116,66 @@ cc1101:
     assert "->set_frequency(" not in main_cpp
     assert "->set_symbol_rate(" not in main_cpp
     assert "->set_output_power(" not in main_cpp
+
+
+def test_4fsk_bitrate_converts_to_half_symbol_rate() -> None:
+    regs_2fsk, _, _ = compute_registers({"modulation": "2-FSK", "bitrate": 50_000.0})
+    regs_4fsk, _, _ = compute_registers({"modulation": "4-FSK", "bitrate": 100_000.0})
+    # 100 kbps 4-FSK = 50 kbaud symbol rate -> identical DRATE_E and DRATE_M
+    assert (regs_4fsk[0x10] & 0x0F) == (regs_2fsk[0x10] & 0x0F)
+    assert regs_4fsk[0x11] == regs_2fsk[0x11]
+
+
+def test_aligned_keys_typed_schema_and_set_mode_actions(
+    generate_main: Callable[[str | Path], str],
+    tmp_path: Path,
+) -> None:
+    from esphome.components.cc1101 import ASK_OOK_SCHEMA, FSK_SCHEMA, MSK_SCHEMA
+
+    assert "deviation" in FSK_SCHEMA.schema
+    assert "msk_deviation" not in FSK_SCHEMA.schema
+    assert "msk_deviation" in MSK_SCHEMA.schema
+    assert "deviation" not in MSK_SCHEMA.schema
+    assert "deviation" not in ASK_OOK_SCHEMA.schema
+    assert "filter_length_ask_ook" in ASK_OOK_SCHEMA.schema
+    assert "filter_length_fsk_msk" not in ASK_OOK_SCHEMA.schema
+
+    config_file = tmp_path / "cc1101_aligned.yaml"
+    config_file.write_text(
+        """
+esphome:
+  name: test
+  on_boot:
+    then:
+      - cc1101.set_mode_rx: radio
+      - cc1101.set_mode_tx: radio
+      - cc1101.set_mode_standby: radio
+      - cc1101.set_mode_sleep: radio
+esp32:
+  board: esp32dev
+spi:
+  clk_pin: 18
+  mosi_pin: 23
+  miso_pin: 19
+cc1101:
+  id: radio
+  cs_pin: 12
+  gdo0_pin: 26
+  frequency: 868.95MHz
+  modulation: 2-FSK
+  bitrate: 100000
+  deviation: 47.607kHz
+  bandwidth: 325kHz
+  pa_power: 10
+  sync_value: [0x54, 0x3D]
+  packet_mode: true
+  payload_length: 16
+  whitening_enable: false
+"""
+    )
+    main_cpp = generate_main(config_file)
+    assert "->set_mode_rx();" in main_cpp
+    assert "->set_mode_tx();" in main_cpp
+    assert "->set_mode_standby();" in main_cpp
+    assert "->set_mode_sleep();" in main_cpp
+    assert "->set_payload_length(16);" in main_cpp
