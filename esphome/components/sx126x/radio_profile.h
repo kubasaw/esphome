@@ -1,10 +1,19 @@
 #pragma once
 #include "sx126x_reg.h"
+#include "esphome/core/defines.h"
+#include "esphome/core/helpers.h"
+#include <algorithm>
 #include <array>
 #include <span>
-#include <algorithm>
 
 namespace esphome::sx126x {
+static constexpr size_t SX126X_MAX_PACKET_SIZE = 255;
+#ifdef USE_SX126X_LONG_PACKET
+static constexpr size_t SX126X_PACKET_BUFFER_SIZE = SX126X_LONG_PACKET_BUFFER_SIZE;
+using payload_length_func_t = int32_t (*)(ByteView);
+#else
+static constexpr size_t SX126X_PACKET_BUFFER_SIZE = SX126X_MAX_PACKET_SIZE;
+#endif
 enum SX126xBw : uint8_t {
   // FSK
   SX126X_BW_4800,
@@ -48,11 +57,17 @@ struct RadioProfile {
   uint32_t deviation{0};
   uint32_t frequency{0};
   uint32_t tcxo_delay{0};
+#ifdef USE_SX126X_LONG_PACKET
+  payload_length_func_t payload_length_func{nullptr};
+#endif
   uint16_t crc_polynomial{0};
   uint16_t crc_initial{0};
   uint16_t whitening_initial{0};
   uint16_t preamble_detect{0};
   uint16_t preamble_size{0};
+#ifdef USE_SX126X_LONG_PACKET
+  uint16_t payload_length{0};
+#endif
   SX126xBw bandwidth{SX126X_BW_125000};
   uint8_t crc_size{0};
   uint8_t tcxo_voltage{0};
@@ -62,7 +77,9 @@ struct RadioProfile {
   uint8_t shaping{0};
   uint8_t spreading_factor{0};
   int8_t pa_power{0};
+#ifndef USE_SX126X_LONG_PACKET
   uint8_t payload_length{0};
+#endif
   bool sx1261{false};
   bool crc_enable{false};
   bool crc_inverted{false};
@@ -82,7 +99,18 @@ struct RadioProfile {
     std::copy(bytes.begin(), bytes.end(), this->sync_value.begin());
     this->sync_size = bytes.size();
   }
-  size_t max_packet_size() const { return this->payload_length > 0 ? this->payload_length : 255; }
+  bool is_long_packet() const {
+#ifdef USE_SX126X_LONG_PACKET
+    return this->modulation != PACKET_TYPE_LORA &&
+           (this->payload_length > SX126X_MAX_PACKET_SIZE || this->payload_length_func != nullptr);
+#else
+    return false;
+#endif
+  }
+  size_t max_packet_size() const {
+    return this->payload_length > 0 && this->payload_length <= SX126X_MAX_PACKET_SIZE ? this->payload_length
+                                                                                      : SX126X_MAX_PACKET_SIZE;
+  }
 };
 
 // The parts of the last successfully applied profile that runtime operations read.
@@ -91,11 +119,29 @@ struct AppliedProfile {
   uint32_t frequency{0};
   // How long a detected preamble is taken as the start of a packet, while no valid header or sync word has followed
   uint32_t preamble_hold_ms{0};
+#ifdef USE_SX126X_LONG_PACKET
+  payload_length_func_t payload_length_func{nullptr};
+  uint16_t payload_length{0};
+  uint16_t idle_timeout_ms{0};
+#endif
   std::array<uint8_t, 9> packet_params{};
   uint8_t packet_params_size{0};
+#ifndef USE_SX126X_LONG_PACKET
   uint8_t payload_length{0};
+#endif
   uint8_t modulation{PACKET_TYPE_LORA};
   bool rx_start{false};
-  size_t max_packet_size() const { return this->payload_length > 0 ? this->payload_length : 255; }
+  bool is_long_packet() const {
+#ifdef USE_SX126X_LONG_PACKET
+    return this->modulation != PACKET_TYPE_LORA &&
+           (this->payload_length > SX126X_MAX_PACKET_SIZE || this->payload_length_func != nullptr);
+#else
+    return false;
+#endif
+  }
+  size_t max_packet_size() const {
+    return this->payload_length > 0 && this->payload_length <= SX126X_MAX_PACKET_SIZE ? this->payload_length
+                                                                                      : SX126X_MAX_PACKET_SIZE;
+  }
 };
 }  // namespace esphome::sx126x

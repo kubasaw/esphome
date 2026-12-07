@@ -73,7 +73,12 @@ class SX126x final : public Component {
   void set_modulation(uint8_t modulation) { this->requested_profile_.modulation = modulation; }
   void set_pa_power(int8_t power) { this->requested_profile_.pa_power = power; }
   void set_pa_ramp(uint8_t ramp) { this->requested_profile_.pa_ramp = ramp; }
+#ifdef USE_SX126X_LONG_PACKET
+  void set_payload_length(uint16_t payload_length) { this->requested_profile_.payload_length = payload_length; }
+  void set_payload_length_lambda(payload_length_func_t func) { this->requested_profile_.payload_length_func = func; }
+#else
   void set_payload_length(uint8_t payload_length) { this->requested_profile_.payload_length = payload_length; }
+#endif
   void set_preamble_detect(uint16_t preamble_detect) { this->requested_profile_.preamble_detect = preamble_detect; }
   void set_preamble_size(uint16_t preamble_size) { this->requested_profile_.preamble_size = preamble_size; }
   void set_rst_pin(GPIOPin *rst_pin) { this->radio_.set_rst_pin(rst_pin); }
@@ -132,7 +137,10 @@ class SX126x final : public Component {
   char version_[16]{};
   Trigger<ByteView, float, float> packet_trigger_;
   std::vector<SX126xListener *> listeners_;
-  std::array<uint8_t, SX126X_MAX_PACKET_SIZE> packet_;
+  alignas(4) std::array<uint8_t, SX126X_PACKET_BUFFER_SIZE> packet_;
+#ifdef USE_SX126X_LONG_PACKET
+  HighFrequencyLoopRequester high_freq_;
+#endif
   bool rx_dispatching_{false};
   bool cold_sleep_{false};
   bool reconfigure_pending_{false};

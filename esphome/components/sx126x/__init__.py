@@ -21,6 +21,13 @@ from esphome.components.const import (
     CONF_SPREADING_FACTOR,
     CONF_SYNC_VALUE,
 )
+from esphome.components.radio_common import (
+    MAX_LONG_PACKET_LENGTH,
+    add_long_packet_defines,
+    is_long_packet_length,
+    long_packet_buffer_size,
+    setup_payload_length,
+)
 import esphome.config_validation as cv
 from esphome.const import CONF_BUSY_PIN, CONF_FREQUENCY
 from esphome.core import TimePeriod
@@ -143,6 +150,18 @@ MAX_PACKET_SIZE = 255
 validate_packet_data = radio_common.validate_packet_data(MAX_PACKET_SIZE)
 
 
+def is_long_packet(config: ConfigType) -> bool:
+    """Whether config uses long packet RX (payload_length above 255 or lambda)."""
+    if config.get(CONF_MODULATION) == "LORA":
+        return False
+    return is_long_packet_length(config[CONF_PAYLOAD_LENGTH], MAX_PACKET_SIZE)
+
+
+def long_packet_size(config: ConfigType) -> int:
+    """The largest packet a long packet config receives."""
+    return long_packet_buffer_size(config[CONF_PAYLOAD_LENGTH], MAX_LONG_PACKET_LENGTH)
+
+
 def _validate_lora(config: ConfigType) -> ConfigType:
     if config[CONF_SPREADING_FACTOR] == 6 and config[CONF_PAYLOAD_LENGTH] == 0:
         raise cv.Invalid(
@@ -157,6 +176,12 @@ def _validate_fsk(config: ConfigType) -> ConfigType:
         raise cv.Invalid(
             "Preamble detection length must be <= sync value length",
             path=[CONF_PREAMBLE_DETECT],
+        )
+    if is_long_packet(config) and config[CONF_CRC_ENABLE]:
+        raise cv.Invalid(
+            f"crc_enable is not available with payload_length > {MAX_PACKET_SIZE}"
+            " or a lambda",
+            path=[CONF_CRC_ENABLE],
         )
     return config
 
@@ -178,9 +203,6 @@ BASE_SCHEMA = (
             cv.Optional(CONF_ON_PACKET): automation.validate_automation(single=True),
             cv.Optional(CONF_PA_POWER, default=17): cv.int_range(min=-3, max=22),
             cv.Optional(CONF_PA_RAMP, default="40us"): cv.enum(RAMP),
-            cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.int_range(
-                min=0, max=MAX_PACKET_SIZE
-            ),
             cv.Required(CONF_RST_PIN): pins.gpio_output_pin_schema,
             cv.Optional(CONF_RX_BOOST, default=False): cv.boolean,
             cv.Optional(CONF_RX_START, default=True): cv.boolean,
@@ -204,6 +226,9 @@ LORA_SCHEMA = BASE_SCHEMA.extend(
     {
         cv.Optional(CONF_BANDWIDTH, default="125_0kHz"): cv.enum(LORA_BW),
         cv.Optional(CONF_CODING_RATE, default="CR_4_5"): cv.enum(CODING_RATE),
+        cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.int_range(
+            min=0, max=MAX_PACKET_SIZE
+        ),
         cv.Optional(CONF_PREAMBLE_SIZE, default=8): cv.int_range(min=6, max=65535),
         cv.Optional(CONF_SPREADING_FACTOR, default=7): cv.int_range(min=6, max=12),
     }
@@ -223,6 +248,9 @@ FSK_SCHEMA = BASE_SCHEMA.extend(
         ),
         cv.Optional(CONF_DEVIATION, default="5kHz"): cv.All(
             cv.frequency, cv.int_range(min=0, max=100000)
+        ),
+        cv.Optional(CONF_PAYLOAD_LENGTH, default=0): cv.templatable(
+            cv.int_range(min=0, max=MAX_LONG_PACKET_LENGTH)
         ),
         cv.Optional(CONF_PREAMBLE_DETECT, default=2): cv.int_range(min=0, max=4),
         cv.Optional(CONF_PREAMBLE_SIZE, default=8): cv.int_range(min=1, max=65535),
@@ -267,7 +295,6 @@ async def to_code(config: ConfigType) -> None:
     cg.add(var.set_pa_ramp(config[CONF_PA_RAMP]))
     cg.add(var.set_pa_power(config[CONF_PA_POWER]))
     cg.add(var.set_crc_enable(config[CONF_CRC_ENABLE]))
-    cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
     cg.add(var.set_preamble_size(config[CONF_PREAMBLE_SIZE]))
     cg.add(var.set_sync_value(config[CONF_SYNC_VALUE]))
     cg.add(var.set_rx_boost(config[CONF_RX_BOOST]))
@@ -279,6 +306,7 @@ async def to_code(config: ConfigType) -> None:
     if config[CONF_MODULATION] == "LORA":
         cg.add(var.set_coding_rate(config[CONF_CODING_RATE]))
         cg.add(var.set_spreading_factor(config[CONF_SPREADING_FACTOR]))
+        cg.add(var.set_payload_length(config[CONF_PAYLOAD_LENGTH]))
     else:
         cg.add(var.set_bitrate(config[CONF_BITRATE]))
         cg.add(var.set_deviation(config[CONF_DEVIATION]))
@@ -290,6 +318,16 @@ async def to_code(config: ConfigType) -> None:
         cg.add(var.set_crc_initial(config[CONF_CRC_INITIAL]))
         cg.add(var.set_whitening_enable(config[CONF_WHITENING_ENABLE]))
         cg.add(var.set_whitening_initial(config[CONF_WHITENING_INITIAL]))
+        if is_long_packet(config):
+            add_long_packet_defines(
+                DOMAIN,
+                "SX126X",
+                is_long_packet,
+                CONF_PAYLOAD_LENGTH,
+                min_buffer_size=MAX_PACKET_SIZE,
+                max_length=MAX_LONG_PACKET_LENGTH,
+            )
+        await setup_payload_length(var, config[CONF_PAYLOAD_LENGTH])
 
 
 SEND_PACKET_ACTION_SCHEMA = radio_common.register_radio_actions(
