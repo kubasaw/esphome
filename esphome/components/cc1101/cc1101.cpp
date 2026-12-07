@@ -656,6 +656,45 @@ void CC1101Component::read_(Register reg, uint8_t *buffer, size_t length) {
   this->read_registers(index | BUS_READ | BUS_BURST, buffer, length);
 }
 
+size_t CC1101Component::get_max_packet_size() const {
+  if (!this->packet_mode_) {
+    return 0;
+  }
+  if (this->packet_length_ == 0) {
+    // Variable length mode reserves 1 byte in the 64-byte FIFO for the length byte
+    return TX_FIFO_SIZE - 1;
+  }
+  return std::min<size_t>(this->packet_length_, TX_FIFO_SIZE);
+}
+
+bool CC1101Component::is_receiving() {
+  if (!this->initialized_ || this->sleeping_) {
+    return false;
+  }
+#ifdef USE_CC1101_LONG_PACKET
+  if (this->packet_received_length_ > 0) {
+    return true;
+  }
+#endif
+  if (this->gdo0_pin_ != nullptr && this->gdo0_pin_->digital_read()) {
+    return true;
+  }
+  this->read_(Register::PKTSTATUS);
+  return this->state_.SFD != 0 || this->state_.PQT_REACHED != 0;
+}
+
+float CC1101Component::get_rssi_instant() {
+  if (!this->initialized_ || this->sleeping_ || this->is_receiving()) {
+    return NAN;
+  }
+  this->read_(Register::MARCSTATE);
+  if (static_cast<State>(this->state_.MARC_STATE) != State::RX) {
+    return NAN;
+  }
+  this->read_(Register::RSSI);
+  return rssi_dbm(this->state_.RSSI);
+}
+
 CC1101Error CC1101Component::transmit_packet(const uint8_t *data, size_t len) {
   if (this->state_.PKT_FORMAT != static_cast<uint8_t>(PacketFormat::PACKET_FORMAT_FIFO)) {
     ESP_LOGW(TAG, "Cannot transmit packet: packet mode is not FIFO");
