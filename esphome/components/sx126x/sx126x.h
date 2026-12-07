@@ -77,8 +77,10 @@ class SX126x final : public Component {
   void set_preamble_detect(uint16_t preamble_detect) { this->requested_profile_.preamble_detect = preamble_detect; }
   void set_preamble_size(uint16_t preamble_size) { this->requested_profile_.preamble_size = preamble_size; }
   void set_rst_pin(GPIOPin *rst_pin) { this->radio_.set_rst_pin(rst_pin); }
+  void set_rx_boost(bool rx_boost) { this->requested_profile_.rx_boost = rx_boost; }
   void set_rx_start(bool rx_start) { this->requested_profile_.rx_start = rx_start; }
   void set_rf_switch(bool rf_switch) { this->requested_profile_.rf_switch = rf_switch; }
+  void set_use_dcdc(bool use_dcdc) { this->requested_profile_.use_dcdc = use_dcdc; }
   void set_shaping(uint8_t shaping) { this->requested_profile_.shaping = shaping; }
   void set_spreading_factor(uint8_t spreading_factor) { this->requested_profile_.spreading_factor = spreading_factor; }
   void set_sync_value(const std::vector<uint8_t> &sync_value) { this->requested_profile_.set_sync_value(sync_value); }
